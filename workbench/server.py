@@ -6,6 +6,7 @@
     python server.py --port 9000 --open
 """
 import argparse
+import datetime
 import json
 import os
 import re
@@ -109,7 +110,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/ledger":
                     return self._json(pipeline.get_ledger())
                 if path == "/api/account":
-                    return self._json({"account": store.get_account()})
+                    return self._json({"account": store.get_account(),
+                                       "next_trade_date": pipeline.next_trade_date()})
                 if path == "/api/cashflows":
                     return self._json({"cash_flows": store.list_cash_flows()})
                 if path == "/api/next-quarter":
@@ -309,7 +311,17 @@ class Handler(BaseHTTPRequestHandler):
             elif not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v)):
                 raise ApiError("start_date 格式应为 YYYY-MM-DD")
             else:
-                kw["start_date"] = str(v)
+                s = str(v)
+                try:
+                    dd = datetime.date.fromisoformat(s)
+                except ValueError:
+                    raise ApiError("start_date 不是合法日期")
+                periods = [p["d"] for p in pipeline.load_bootstrap()["periods"]]
+                if s not in periods:
+                    # 允许晚于回测最后一期的工作日：空仓待启动（等数据覆盖该期后转为正式账本）
+                    if not (periods and s > periods[-1] and dd.weekday() < 5):
+                        raise ApiError("start_date 需为回测期次之一，或晚于最后一期的工作日（空仓待启动）")
+                kw["start_date"] = s
         if not kw:
             raise ApiError("没有可更新的字段（mode / base_cash / start_date）")
         acct = store.set_account(**kw)

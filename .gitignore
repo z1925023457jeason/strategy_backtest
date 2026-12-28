@@ -1,0 +1,2 @@
+# 运行时生成的实盘账本快照（由工作台按当前账本实时写出）
+results/ledger_snapshot.json

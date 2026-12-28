@@ -83,7 +83,7 @@ const state = {
   perOpen: null, perPage: 15, perPageCur: 1, perScope: 'paper',
   retScope: 'paper',
   simPeriod: LATEST,
-  nextSource: 'ledger', nextSourceTouched: false,
+  nextSource: 'ledger', nextSourceTouched: false, nextTradeDate: '',
   versions: [], activeVer: 'v3',
 };
 const VKEY = 'sc_proto_versions_v1', CKEY = 'sc_proto_cfg_v1', PKEY = 'sc_proto_perpage_v1';
@@ -224,6 +224,8 @@ function fillsFromList(list){
   return {byKey, extra};
 }
 function ledgerOk(){ return !!(state.ledger && state.ledger.exists); }
+function ledgerPending(){ return !!(state.ledger && state.ledger.pending); }
+function ledgerReady(){ return ledgerOk() || ledgerPending(); }
 function refreshLedger(){
   return api('/api/ledger').then(d=>{
     state.ledger = d;
@@ -711,6 +713,10 @@ function renderTradeLedger(){
     el.innerHTML = `${tag} 模拟盘按调仓日开盘价撮合，成交价 = 参考价；切到「实盘回填」修改成交价或标记未成交后，写入实盘账本并逐日重算净值。`;
     return;
   }
+  if(ledgerPending()){
+    el.innerHTML = `${tag} 实盘账本已建立：<b>${L.start_date}</b> 起首次建仓，空仓起步（期初资金 <b>${wan(L.base_cash)}</b>，持仓 0 只），等下期真实成交后回填；下期计划已按全现金建仓测算。`;
+    return;
+  }
   if(!ledgerOk()){
     el.innerHTML = `${tag} 尚无实盘回填成交：修改任意一笔成交价或标记未成交后，实盘账本从该期开始逐日重算（期初承接上一期模拟盘持仓 + 剩余现金）。`;
     return;
@@ -720,17 +726,27 @@ function renderTradeLedger(){
 }
 function renderAccForm(){
   const sel = document.getElementById('accStart'); if(!sel) return;
-  if(sel.options.length <= 1){
-    sel.innerHTML = '<option value="">自动（首个回填期）</option>' + D.periods.slice().reverse().map(p=>`<option value="${p.d}">${p.d}（${qOf(p.d)}）</option>`).join('');
-  }
   const a = state.account || {};
+  const opts = ['<option value="">自动（首个回填期）</option>'];
+  const nt = state.nextTradeDate;
+  if(nt && !D.periods.some(p=>p.d===nt)){
+    opts.push(`<option value="${nt}">${nt}（下期调仓日 · 空仓起步）</option>`);
+  }
+  D.periods.slice().reverse().forEach(p=> opts.push(`<option value="${p.d}">${p.d}（${qOf(p.d)}）</option>`));
+  sel.innerHTML = opts.join('');
   sel.value = a.start_date || '';
+  if(sel.value !== (a.start_date || '')) sel.value = '';
   const inp = document.getElementById('accCash');
   if(inp && document.activeElement !== inp) inp.value = a.base_cash!=null ? Math.round(a.base_cash) : '';
   const note = document.getElementById('accNote');
-  if(note) note.textContent = a.base_cash!=null
-    ? '期初资金 '+wan(a.base_cash)+'（清空并保存则跟随配置）'
-    : '期初资金跟随配置（'+wan(state.cfg.init_cash)+'）';
+  if(note){
+    let t = a.base_cash!=null
+      ? '期初资金 '+wan(a.base_cash)+'（清空并保存则跟随配置）'
+      : '期初资金跟随配置（'+wan(state.cfg.init_cash)+'）';
+    if(ledgerPending()) t += ' · 账本空仓待启动（'+state.ledger.start_date+' 起）';
+    else if(ledgerOk()) t += ' · 账本起始 '+state.ledger.start_date;
+    note.textContent = t;
+  }
 }
 function saveAccount(){
   const sel = document.getElementById('accStart'), inp = document.getElementById('accCash'), note = document.getElementById('accNote');
@@ -750,7 +766,9 @@ function saveAccount(){
   }).then(()=>{
     if(state.tab==='trade'){ renderTradeLedger(); renderAccForm(); }
     const n2 = document.getElementById('accNote');
-    if(n2) n2.textContent = '已保存 · ' + (ledgerOk() ? '实盘账本起始 ' + state.ledger.start_date : '实盘账本尚未建立');
+    if(n2) n2.textContent = '已保存 · ' + (ledgerPending()
+      ? '实盘账本空仓待启动（' + state.ledger.start_date + ' 起，期初资金 ' + wan(state.ledger.base_cash) + '）'
+      : (ledgerOk() ? '实盘账本起始 ' + state.ledger.start_date : '实盘账本尚未建立'));
   }).catch(e=>{ note.textContent = '保存失败：'+e.message; });
 }
 const btnAccSave = document.getElementById('btnAccSave');
@@ -1034,8 +1052,13 @@ function renderPeriod(){
   const tb = document.getElementById('perTable');
   const pager = document.getElementById('perPager');
   if(live && !hasLive){
-    sel.textContent = `实盘口径 · 尚无实盘回填：在「交易 → 实盘回填」修改任意一笔成交价或标记未成交后，账本从该期开始逐日重算`;
-    tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">尚无实盘回填成交，暂无实盘周期记录</td></tr></tbody>`;
+    if(ledgerPending()){
+      sel.textContent = `实盘口径 · 账本空仓待启动（${L.start_date} 起，期初资金 ${wan(L.base_cash)}），等下期首次建仓后才有周期记录`;
+      tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">实盘账本尚未开始交易</td></tr></tbody>`;
+    } else {
+      sel.textContent = `实盘口径 · 尚无实盘回填：在「交易 → 实盘回填」修改任意一笔成交价或标记未成交后，账本从该期开始逐日重算`;
+      tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">尚无实盘回填成交，暂无实盘周期记录</td></tr></tbody>`;
+    }
     pager.innerHTML = '';
     return;
   }
@@ -1326,6 +1349,7 @@ const NEXT_OP = {
   sell: {t:'卖出', tag:'style="background:var(--ok-bg);color:var(--down)"', note:'调出清仓'},
   trim: {t:'减仓', tag:'background warn', note:'超配减仓至单只上限'},
   hold: {t:'持有', tag:'mut', note:'继续持有'},
+  skip: {t:'跳过', tag:'mut', note:'未下单'},
 };
 function nameOfCode(code){
   for(let i=D.periods.length-1;i>=0;i--){
@@ -1370,7 +1394,7 @@ function renderNextView(d){
 
   // 持仓来源下拉：未手动改过时跟随服务端建议（有实盘账本→实盘，否则回测）
   const srcSel = document.getElementById('nextSource');
-  const preferred = d.preferred_source || ((state.ledger && state.ledger.exists) ? 'ledger' : 'backtest');
+  const preferred = d.preferred_source || (((state.ledger && (state.ledger.exists || state.ledger.pending))) ? 'ledger' : 'backtest');
   if(srcSel && !state.nextSourceTouched){
     state.nextSource = preferred;
     srcSel.value = preferred;
@@ -1383,6 +1407,11 @@ function renderNextView(d){
   }
 
   const meta = document.getElementById('nextMeta');
+  const infoEl = document.getElementById('nextInfo');
+  const pendTxt = (chosenSrc==='ledger' && d.ledger_pending)
+    ? `实盘账本为空仓待启动：${d.ledger_start||'—'} 起首次建仓，期初资金 ¥${num(d.ledger_cash||0,0)}、持仓 0 只。本期计划按全现金建仓测算，没有卖出 / 减仓。`
+    : '';
+  if(infoEl){ infoEl.style.display = pendTxt ? 'block' : 'none'; infoEl.textContent = pendTxt; }
   const emptyTb = msg=> `<tbody><tr><td class="muted" style="padding:18px">${msg}</td></tr></tbody>`;
   if(!d.exists || !q){
     meta.textContent = '暂无计划数据，点击右侧「运行选股」生成';
@@ -1393,8 +1422,11 @@ function renderNextView(d){
     return;
   }
   const srcLabel = q.source==='ledger' ? '实盘账本' : '回测账本';
+  const srcPending = q.source==='ledger' && (q.source_pending || !q.source_end);
   const srcNote = q.source==='ledger'
-    ? `持仓来源 实盘账本（${q.source_start||'—'} 起，截至 ${q.source_end||'—'}）`
+    ? (srcPending
+        ? `持仓来源 实盘账本（空仓待启动，${q.source_start||'—'} 起）`
+        : `持仓来源 实盘账本（${q.source_start||'—'} 起，截至 ${q.source_end}）`)
     : `持仓来源 回测账本（截至 ${q.source_end||'—'}）`;
   meta.textContent = `调仓日 ${q.trade_date} · 决策基准 ${q.asof} · 报告期 ${q.rd} · ${q.preview?'预演（数据尚未到调仓前一日）':'正式'} · ${srcNote} · 规则 N=${q.rule.N} / 缓冲 ${q.rule.buffer} · 生成于 ${d.updated_at||'—'}`;
   // 计划落后于当前口径 / 账本的提示
@@ -1405,7 +1437,9 @@ function renderNextView(d){
   }
   if(d.stale) warn.push((d.stale_reason || '实盘账本已变化') + '，当前计划基于旧账本，建议重新运行选股。');
   if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join(' '); }
-  document.getElementById('nextPosSrc').textContent = `（来自${srcLabel}${q.source_end?'，截至 '+q.source_end:''}）`;
+  document.getElementById('nextPosSrc').textContent = q.source==='ledger'
+    ? (srcPending ? '（来自实盘账本 · 空仓起步）' : `（来自实盘账本，截至 ${q.source_end}）`)
+    : `（来自回测账本${q.source_end?'，截至 '+q.source_end:''}）`;
   const posPct = q.total ? (q.chosen.length*q.target_per/q.total*100) : 0;
   document.getElementById('nextCards').innerHTML = [
     ['调仓日', q.trade_date + (q.preview?'（预演）':'')],
@@ -1420,6 +1454,7 @@ function renderNextView(d){
   (plan.sell||[]).forEach(x=> rows.push(Object.assign({op:'sell'}, x)));
   (plan.trim||[]).forEach(x=> rows.push(Object.assign({op:'trim'}, x)));
   (plan.hold||[]).forEach(x=> rows.push(Object.assign({op:'hold'}, x)));
+  (plan.skip||[]).forEach(x=> rows.push(Object.assign({op:'skip'}, x)));
   const tbPlan = document.getElementById('nextPlan');
   tbPlan.innerHTML = rows.length ? `<thead><tr>
       <th style="width:58px">操作</th><th>股票</th><th class="num" style="width:72px">股数</th>
@@ -1428,15 +1463,16 @@ function renderNextView(d){
       const op = NEXT_OP[x.op];
       const tag = x.op==='trim' ? '<span class="tag warn">减仓</span>'
         : x.op==='hold' ? '<span class="tag mut">持有</span>'
+        : x.op==='skip' ? '<span class="tag mut">跳过</span>'
         : `<span class="tag" ${op.tag}>${op.t}</span>`;
       const px = x.price!=null ? Number(x.price).toFixed(2) : '—';
       const amt = x.amount!=null ? Number(x.amount) : (x.price!=null && x.shares!=null ? x.shares*x.price : null);
       return `<tr><td>${tag}</td>
         <td>${esc(x.name || nameOfCode(x.code))}<span class="faint small"> ${x.code}</span></td>
-        <td class="num">${(x.shares||0).toLocaleString('zh-CN')}</td>
+        <td class="num">${x.op==='skip' ? '—' : (x.shares||0).toLocaleString('zh-CN')}</td>
         <td class="num">${px}</td>
         <td class="num">${amt!=null ? '¥'+num(amt,0) : '—'}</td>
-        <td class="muted">${op.note}</td></tr>`;
+        <td class="muted">${esc(x.reason || op.note)}</td></tr>`;
     }).join('')}</tbody>` : emptyTb('本期无交易计划');
 
   // 当前持仓
@@ -1540,6 +1576,7 @@ try{
   }
   if(aR.account && (aR.account.mode==='paper' || aR.account.mode==='manual')) state.tradeMode = aR.account.mode;
   if(aR.account) state.account = aR.account;
+  if(aR.next_trade_date) state.nextTradeDate = aR.next_trade_date;
   if(lR && typeof lR.exists==='boolean') state.ledger = lR;
 }catch(e){ console.warn('服务端同步失败，使用本地数据', e); }
 document.querySelectorAll('#tradeMode button').forEach(x=> x.classList.toggle('on', x.dataset.mode===state.tradeMode));

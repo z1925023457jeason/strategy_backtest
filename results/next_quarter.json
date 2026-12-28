@@ -30,11 +30,12 @@
   "ind_cap": 0.3,
   "max_single": 0.1
  },
- "source": "backtest",
- "source_sig": "",
- "source_start": null,
- "source_end": "2026-12-25",
- "source_mode": null,
+ "source": "ledger",
+ "source_sig": "42fa487e493eeaef",
+ "source_start": "2027-01-04",
+ "source_end": "",
+ "source_mode": "manual",
+ "source_pending": true,
  "pool": {
   "active": 4427,
   "eligible": 3352,
@@ -43,9 +44,9 @@
  "qualified": 4,
  "chosen": [
   "605098",
-  "603317",
   "300932",
-  "603132"
+  "603132",
+  "603317"
  ],
  "picks": [
   {
@@ -105,59 +106,45 @@
    "in_chosen": true
   }
  ],
- "positions": [
-  {
-   "code": "603317",
-   "name": "天味食品",
-   "shares": 18300,
-   "price": 15.77,
-   "avg_cost": null,
-   "value": 288591.0
-  },
-  {
-   "code": "605098",
-   "name": "行动教育",
-   "shares": 4400,
-   "price": 59.8,
-   "avg_cost": null,
-   "value": 263120.0
-  }
- ],
- "total": 2397334.06,
- "cash": 1845623.06,
- "target_per": 239733.41,
+ "positions": [],
+ "total": 50000.0,
+ "cash": 50000.0,
+ "target_per": 5000.0,
  "plan": {
   "buy": [
    {
     "code": "300932",
     "name": "三友联众",
-    "shares": 32300,
+    "shares": 600,
     "price": 7.4,
-    "amount": 239020.0
+    "amount": 4440.0
    },
    {
     "code": "603132",
     "name": "金徽股份",
-    "shares": 14900,
-    "price": 16.04,
-    "amount": 238996.0
-   }
-  ],
-  "sell": [],
-  "trim": [
-   {
-    "code": "605098",
-    "name": "行动教育",
     "shares": 300,
-    "price": 59.8
+    "price": 16.04,
+    "amount": 4812.0
    },
    {
     "code": "603317",
     "name": "天味食品",
-    "shares": 3000,
-    "price": 15.77
+    "shares": 300,
+    "price": 15.77,
+    "amount": 4731.0
    }
   ],
-  "hold": []
+  "sell": [],
+  "trim": [],
+  "hold": [],
+  "skip": [
+   {
+    "code": "605098",
+    "name": "行动教育",
+    "shares": 0,
+    "price": 59.8,
+    "reason": "目标金额 ¥5000 不足 1 手（约 ¥5980）"
+   }
+  ]
  }
 }

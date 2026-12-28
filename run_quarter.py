@@ -386,11 +386,15 @@ def main():
         source, source_sig, source_start = "backtest", "", None
 
     if source == "ledger":
-        print("持仓来源：实盘账本（起始 %s，截至 %s，%d 只，现金 %.0f，持股上限 %d 只）"
-              % (source_start or "—", pos_date or "—", len(pos), cash0, CFG["N"]))
-        if pos_date and pos_date < asof_s:
-            print("  ⚠ 实盘账本截至 %s，早于决策基准 %s（持仓按最近可得日期，价格按基准日收盘）"
-                  % (pos_date, asof_s))
+        if (led_meta or {}).get("pending") or not pos_date:
+            print("持仓来源：实盘账本（空仓待启动，起始 %s，期初资金 %.0f，持股上限 %d 只）"
+                  % (source_start or "—", cash0, CFG["N"]))
+        else:
+            print("持仓来源：实盘账本（起始 %s，截至 %s，%d 只，现金 %.0f，持股上限 %d 只）"
+                  % (source_start or "—", pos_date or "—", len(pos), cash0, CFG["N"]))
+            if pos_date and pos_date < asof_s:
+                print("  ⚠ 实盘账本截至 %s，早于决策基准 %s（持仓按最近可得日期，价格按基准日收盘）"
+                      % (pos_date, asof_s))
     else:
         print("持仓来源：回测账本（improved_trades.csv，截至 %s，%d 只，现金 %.0f）"
               % (pos_date, len(pos), cash0))
@@ -465,7 +469,12 @@ def main():
         if cur < target * 0.995:
             need = target - cur
             sh_buy = int(need / p / 100) * 100 if p > 0 else 0
-            plan["buy"].append({"code": c, "name": nm, "shares": sh_buy, "price": p, "amount": round(sh_buy * p, 2)})
+            if sh_buy > 0:
+                plan["buy"].append({"code": c, "name": nm, "shares": sh_buy, "price": p, "amount": round(sh_buy * p, 2)})
+            else:
+                plan.setdefault("skip", []).append({
+                    "code": c, "name": nm, "shares": 0, "price": p,
+                    "reason": ("目标金额 ¥%.0f 不足 1 手（约 ¥%.0f）" % (need, p * 100)) if p > 0 else "无行情价格"})
         elif cur > target * 1.005:
             excess = cur - target
             sh_sell = int(excess / p / 100) * 100 if p > 0 else 0
@@ -478,6 +487,7 @@ def main():
         "rd": rd, "win": win, "rule": CFG,
         "source": source, "source_sig": source_sig, "source_start": source_start,
         "source_end": pos_date, "source_mode": (led_meta or {}).get("mode"),
+        "source_pending": bool((led_meta or {}).get("pending")),
         "pool": {"active": n_active, "eligible": n_elig, "size": len(pool_codes)},
         "qualified": len(order), "chosen": chosen,
         "picks": [{"rank": i + 1, "code": c, "name": m.get("name", ""), "ind": m.get("ind", ""),
@@ -495,7 +505,10 @@ def main():
               ensure_ascii=False, indent=1)
 
     if source == "ledger":
-        print("  持仓来源：实盘账本（起始 %s，截至 %s）" % (source_start or "—", pos_date or "—"))
+        if (led_meta or {}).get("pending") or not pos_date:
+            print("  持仓来源：实盘账本（空仓待启动，起始 %s）" % (source_start or "—"))
+        else:
+            print("  持仓来源：实盘账本（起始 %s，截至 %s）" % (source_start or "—", pos_date or "—"))
     else:
         print("  持仓来源：回测账本（improved_trades.csv，截至 %s）" % pos_date)
     print("  总资产 %.0f | 现金 %.0f | 单只目标 %.0f（%.1f%%）"
@@ -508,6 +521,8 @@ def main():
         print("  减仓 %s %s %d 股 @ %s" % (t["code"], t.get("name", ""), t["shares"], t["price"]))
     for h in plan["hold"]:
         print("  持有 %s %s %d 股" % (h["code"], h.get("name", ""), h["shares"]))
+    for s in plan.get("skip", []):
+        print("  跳过 %s %s（%s）" % (s["code"], s.get("name", ""), s.get("reason", "")))
     print("\n已写入 results/next_quarter.json")
 
 

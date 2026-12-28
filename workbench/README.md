@@ -46,6 +46,7 @@ workbench/
 
 - 头部徽标随当前 Tab 变化；每个 Tab 的标题栏也有对应徽标。
 - **实盘账本口径**：`account.start_date` 为空时从首个有回填的期次开始；期初承接模拟盘上一期持仓（按资金等比缩放）+ 剩余现金；起始期及之后各期，未回填的成交按计划价假设，回填的按实际价格 / 股数 / 未成交 / 费用覆盖；出入金按当日净值折份额，`nav = 总资产 / 份额`；卖出超过持仓的部分忽略并记入 `warnings`。
+- **空仓待启动（pending）**：`account.start_date` 设为晚于回测最后一期的工作日（如 `2027-01-04`）时，账本为空仓、全现金、无历史净值，等数据覆盖该期后自动转为正式账本；此时下期计划按全现金建仓测算（只有买入，单只仍受 10% 上限约束，目标金额不足 1 手的标的进 `plan.skip` 并注明原因）。
 - 交易页切「模拟盘 / 实盘回填」会把 `account.mode` 存到服务端；交易页、持仓页跟随该口径，周期页与收益页有独立的口径切换。
 - 收益页曲线始终同时画三条：回测基准（虚线）、模拟盘、实盘账本（无回填时为空）；周期页顶部也有三口径迷你曲线，表格可切模拟盘 / 实盘，实盘行展开显示账本持仓与成交（含来源与未成交标记）。
 
@@ -79,12 +80,12 @@ workbench/
 | GET | `/api/fills` | 实盘回填成交 `{fills: [...], overrides: {period: {key: price}}}`（`overrides` 为兼容旧格式） |
 | PUT | `/api/fills` | 整期替换人工回填 `{period, fills: [{plan_key?, code, side, price, shares, status, fee?, trade_time?, note?}]}`；也兼容旧 `{period, overrides}` |
 | GET | `/api/ledger` | 实盘账本：`dates/nav/total/cash/npos`、`nav_aligned`（对齐全部交易日，起始日前为 null）、`positions`、`trades_by_period`、`holdings_by_period`、`summary`、`warnings` |
-| GET | `/api/account` | 账户与当前口径 `{account: {mode, base_cash, start_date}}` |
-| PUT | `/api/account` | 更新 `{mode?: paper|manual, base_cash?: number|null, start_date?: YYYY-MM-DD|null}`（`base_cash` 为空跟随配置初始资金，`start_date` 为空取首个回填期次） |
+| GET | `/api/account` | 账户、当前口径与下期调仓日 `{account: {mode, base_cash, start_date}, next_trade_date}` |
+| PUT | `/api/account` | 更新 `{mode?: paper|manual, base_cash?: number|null, start_date?: YYYY-MM-DD|null}`（`base_cash` 为空跟随配置初始资金；`start_date` 为空取首个回填期次，可填回测期次之一或晚于最后一期的交易日表示空仓待启动） |
 | GET | `/api/cashflows` | 出入金列表 |
 | POST | `/api/cashflows` | 新增出入金 `{date, amount, kind?, note?}`（`kind`: deposit/withdraw/dividend/fee/adjust，正入负出） |
 | DELETE | `/api/cashflows/<id>` | 删除出入金 |
-| GET | `/api/next-quarter` | 下期计划 + 最近一次任务，附 `ledger_exists` / `preferred_source`（ledger|backtest）/ `stale`（计划是否落后于当前实盘账本） |
+| GET | `/api/next-quarter` | 下期计划 + 最近一次任务，附 `ledger_exists` / `ledger_pending` / `ledger_start` / `ledger_cash` / `preferred_source`（ledger|backtest）/ `stale`（计划是否落后于当前实盘账本） |
 | POST | `/api/run-quarter` | 启动后台选股任务 `{offline: true, date?, asof?, source?: auto|ledger|backtest}`，返回 202 + job；已有任务运行时 409 |
 | GET | `/api/jobs` | 最近 20 个任务 |
 | GET | `/api/jobs/<id>` | 任务状态与完整日志 |
@@ -110,7 +111,7 @@ python ../run_quarter.py                                                        
 
 **下期计划的持仓来源（`--source`）**
 
-- `ledger`：持仓与现金取实盘账本（工作台在启动任务前写出 `results/ledger_snapshot.json`：账本最新持仓、现金、截止日、配置与内容指纹 `sig`）。回填成交、未成交、出入金、账本起始期与期初资金都会体现；持股上限 `N` 与缓冲随账本配置（`top_n`）同步，单只上限仍为 10%。
+- `ledger`：持仓与现金取实盘账本（工作台在启动任务前写出 `results/ledger_snapshot.json`：账本最新持仓、现金、截止日、配置与内容指纹 `sig`）。回填成交、未成交、出入金、账本起始期与期初资金都会体现；持股上限 `N` 与缓冲随账本配置（`top_n`）同步，单只上限仍为 10%。账本处于空仓待启动时快照为 `pending=true`、持仓为空、现金=期初资金，计划只含买入（目标金额不足 1 手的标的记入 `plan.skip`）。
 - `backtest`：持仓与现金取回测账本 `results/improved_trades.csv` / `improved_equity.csv`，`N=10`。
 - `auto`（直接跑脚本时的默认）：存在可用的 `ledger_snapshot.json` 用实盘，否则回退回测；`ledger` 快照不可用时同样回退并打印提示。
 - 计划输出（`next_quarter.json`）带 `source / source_sig / source_start / source_end`；工作台对比 `source_sig` 与当前账本指纹，账本变了会在下期计划页提示「实盘账本已变化，建议重新运行选股」。
@@ -153,6 +154,6 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/run-quarter -Conte
 - **页面提示「无法连接后端」**：确认是从 `http://127.0.0.1:8765/` 打开，而不是双击 `static/index.html`。
 - **端口被占用**：`python server.py --port 9000 --open`。
 - **「暂无计划数据」**：`results/next_quarter.json` 不存在，点「运行选股」生成即可。
-- **下期计划显示「实盘账本尚未建立」**：账本需要至少一笔回填成交，或在「交易 → 实盘账本设置」里指定起始期（期初承接上一期模拟盘持仓 + 剩余现金，或全现金起步）；建立后重新「运行选股」即切到实盘持仓口径。
+- **下期计划显示「实盘账本尚未建立」**：账本需要至少一笔回填成交，或在「交易 → 实盘账本设置」里指定起始期（可选回测期次，期初承接上一期模拟盘持仓 + 剩余现金；也可选下期调仓日「空仓起步」，全现金从下期开始建账）；建立后重新「运行选股」即切到实盘持仓口径。
 - **数据过期**：先按 `01 → 05` 更新行情/财务，再跑 `13_proto_data.py` 重建 `prototype_data.json`；工作台会按文件 mtime 自动重载。
 - **想恢复初始状态**：停掉服务后删除 `data/workbench.db*` 即可（仅清配置、版本、回填、任务记录，不动回测数据）。

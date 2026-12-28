@@ -5,6 +5,8 @@
 口径：
 - 期初资金 base_cash：account.base_cash 为空时跟随配置初始资金；
 - 账本起始：account.start_date 为空时取首个有回填成交的期次；
+- 起始期晚于回测最后一期（如下期调仓日）时为空仓待启动（pending）：期初全现金、无持仓、无历史净值，
+  待数据覆盖该期后自动转为正式账本；
 - 起始期及之后各期：计划成交默认按计划价全部成交，人工回填的成交按实际价格 / 股数 / 状态 / 费用覆盖；
   未回填的期次按计划价假设成交（回填差异才会体现在实盘曲线上）；
 - 卖出超过持仓的部分忽略并记入 warnings；未成交（unfilled）不计现金与持仓；
@@ -12,6 +14,7 @@
 - 出入金按当日净值折算份额（units），净值 = 总资产 / 份额。
 """
 import bisect
+import datetime
 from collections import defaultdict
 
 ANN_DAYS = 243
@@ -87,6 +90,21 @@ def _summary(dates, nav, totals, cashs, npos, base_cash, applied_trades):
     }
 
 
+def _pending(base_cash, cfg, fee_buy, fee_sell, mode, start_date, nav_dates, warnings):
+    """空仓待启动：起始期晚于回测最后一期，期初全现金、无持仓、无历史净值。"""
+    n = len(nav_dates)
+    return {
+        "exists": False, "pending": True, "mode": mode, "start_date": start_date,
+        "base_cash": base_cash, "top_n": int(cfg["top_n"]), "fee_buy": fee_buy, "fee_sell": fee_sell,
+        "dates": [], "nav": [], "total": [], "cash": [], "mv": [], "npos": [],
+        "nav_aligned": [None] * n, "total_aligned": [None] * n,
+        "cash_aligned": [None] * n, "npos_aligned": [None] * n,
+        "start_idx": None, "end_date": None, "positions": [], "trades_by_period": {},
+        "holdings_by_period": {}, "summary": None, "warnings": warnings,
+        "seeded_from": None, "seed_value": 0.0,
+    }
+
+
 def compute(bs, cfg, account, fills, flows, close_on):
     """返回实盘账本字典；close_on(code, date) -> 前复权收盘价或 None。"""
     periods = bs["periods"]
@@ -102,23 +120,34 @@ def compute(bs, cfg, account, fills, flows, close_on):
         manual[f["period"]].append(f)
 
     period_dates = {p["d"] for p in periods}
+    last_period = periods[-1]["d"] if periods else ""
     explicit = (account.get("start_date") or "").strip()
     warnings = []
     start_period = None
+    pending_date = None
     if explicit:
         if explicit in period_dates:
             start_period = explicit
+        elif last_period and explicit > last_period:
+            try:
+                dd = datetime.date.fromisoformat(explicit)
+            except ValueError:
+                dd = None
+            if dd is not None and dd.weekday() < 5:
+                pending_date = explicit
+            else:
+                warnings.append("账本起始期 %s 不是交易日，已忽略" % explicit)
         else:
             warnings.append("账本起始期 %s 不在回测期次内，已忽略" % explicit)
     if start_period is None:
         cand = [d for d in manual if d in period_dates]
         if cand:
             start_period = min(cand)
-        elif explicit and explicit not in period_dates:
-            pass
     if start_period is None:
+        if pending_date:
+            return _pending(base_cash, cfg, fee_buy, fee_sell, mode, pending_date, nav_dates, warnings)
         return {
-            "exists": False, "mode": mode, "start_date": None, "base_cash": base_cash,
+            "exists": False, "pending": False, "mode": mode, "start_date": None, "base_cash": base_cash,
             "top_n": int(cfg["top_n"]), "fee_buy": fee_buy, "fee_sell": fee_sell,
             "dates": [], "nav": [], "total": [], "cash": [], "mv": [], "npos": [],
             "nav_aligned": [None] * len(nav_dates), "total_aligned": [None] * len(nav_dates),
@@ -312,7 +341,7 @@ def compute(bs, cfg, account, fills, flows, close_on):
     summary = _summary(dates, nav, totals, cashs, npos, base_cash, applied_all)
 
     return {
-        "exists": True, "mode": mode, "start_date": dates[0], "base_cash": base_cash,
+        "exists": True, "pending": False, "mode": mode, "start_date": dates[0], "base_cash": base_cash,
         "top_n": int(cfg["top_n"]), "fee_buy": fee_buy, "fee_sell": fee_sell,
         "dates": dates, "nav": nav, "total": totals, "cash": cashs, "mv": [t - c for t, c in zip(totals, cashs)],
         "npos": npos,

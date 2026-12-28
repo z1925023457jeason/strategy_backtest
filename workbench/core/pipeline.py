@@ -57,28 +57,33 @@ def effective_config():
 def next_quarter():
     path = os.path.join(RES_DIR, "next_quarter.json")
     if not os.path.exists(path):
+        ready, pending, start, cash = _ledger_state()
         return {"exists": False, "data": None, "updated_at": None,
-                "ledger_exists": _ledger_exists(), "preferred_source": "ledger" if _ledger_exists() else "backtest"}
+                "ledger_exists": ready, "ledger_pending": pending,
+                "ledger_start": start, "ledger_cash": cash,
+                "preferred_source": "ledger" if ready else "backtest"}
     data = _read_json(path)
     out = {"exists": True, "data": data,
            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path)))}
     # 当前实盘账本状态：判断计划是否落后于账本、以及默认应使用的持仓来源
-    led_exists = False
+    led_exists, led_pending, led_start, led_cash = _ledger_state()
     cur_sig = ""
     try:
         L = get_ledger()
-        led_exists = bool(L.get("exists"))
-        if led_exists:
+        if _ledger_ready(L):
             cur_sig = _snapshot_sig(L)
     except Exception:  # noqa: BLE001
         pass
     out["ledger_exists"] = led_exists
+    out["ledger_pending"] = led_pending
+    out["ledger_start"] = led_start
+    out["ledger_cash"] = led_cash
     out["preferred_source"] = "ledger" if led_exists else "backtest"
     stale, reason = False, ""
     if data.get("source") == "ledger":
         if led_exists and data.get("source_sig") and data.get("source_sig") != cur_sig:
             stale = True
-            reason = "实盘账本已变化（回填成交 / 配置 / 出入金）"
+            reason = "实盘账本已变化（回填成交 / 配置 / 出入金 / 期初设置）"
         elif not led_exists:
             stale = True
             reason = "实盘账本当前不可用"
@@ -87,22 +92,48 @@ def next_quarter():
     return out
 
 
-def _ledger_exists():
+def next_trade_date():
+    """下期调仓日（来自 results/next_quarter.json，没有则返回空串）。"""
+    path = os.path.join(RES_DIR, "next_quarter.json")
+    if not os.path.exists(path):
+        return ""
     try:
-        return bool(get_ledger().get("exists"))
+        return str(_read_json(path).get("trade_date") or "")
     except Exception:  # noqa: BLE001
-        return False
+        return ""
+
+
+def _ledger_ready(L):
+    """账本是否可用：已成立（exists）或空仓待启动（pending）。"""
+    return bool(L.get("exists") or L.get("pending"))
+
+
+def _ledger_state():
+    """返回 (可用, 待启动, 待启动起始日, 待启动期初资金)。"""
+    try:
+        L = get_ledger()
+    except Exception:  # noqa: BLE001
+        return False, False, None, None
+    ready = _ledger_ready(L)
+    pending = bool(L.get("pending"))
+    return ready, pending, (L.get("start_date") if pending else None), (
+        round(float(L.get("base_cash") or 0), 2) if pending else None)
 
 
 def _snapshot_sig(L):
-    """实盘账本内容指纹：持仓（代码/股数/成本）+ 现金 + 截止日 + 持股上限。"""
-    payload = {
-        "end": L.get("end_date"),
-        "cash": round(float(L.get("cash")[-1]) if L.get("cash") else 0.0, 2),
-        "top_n": (L.get("config") or {}).get("top_n"),
-        "pos": sorted([p["code"], int(p["shares"]), round(float(p.get("avg_cost") or 0), 4)]
-                      for p in (L.get("positions") or [])),
-    }
+    """实盘账本内容指纹：持仓（代码/股数/成本）+ 现金/期初资金 + 截止日/起始日 + 持股上限。"""
+    if L.get("pending"):
+        payload = {"pending": True, "start": L.get("start_date"),
+                   "cash": round(float(L.get("base_cash") or 0), 2),
+                   "top_n": (L.get("config") or {}).get("top_n"), "pos": []}
+    else:
+        payload = {
+            "end": L.get("end_date"),
+            "cash": round(float(L.get("cash")[-1]) if L.get("cash") else 0.0, 2),
+            "top_n": (L.get("config") or {}).get("top_n"),
+            "pos": sorted([p["code"], int(p["shares"]), round(float(p.get("avg_cost") or 0), 4)]
+                          for p in (L.get("positions") or [])),
+        }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha1(raw).hexdigest()[:16]
 
@@ -110,11 +141,22 @@ def _snapshot_sig(L):
 def ledger_snapshot():
     """把当前实盘账本整理成 run_quarter.py 可读的快照（持仓、现金、配置、指纹）。"""
     L = get_ledger()
-    if not L.get("exists"):
+    if not _ledger_ready(L):
         return {"exists": False, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "sig": "", "positions": []}
+    if L.get("pending"):
+        cash = round(float(L.get("base_cash") or 0), 2)
+        return {
+            "exists": True, "pending": True,
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "start_date": L.get("start_date"), "end_date": "",
+            "mode": L.get("mode"), "base_cash": L.get("base_cash"),
+            "cash": cash, "total": cash,
+            "config": L.get("config"), "positions": [],
+            "sig": _snapshot_sig(L),
+        }
     return {
-        "exists": True,
+        "exists": True, "pending": False,
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "start_date": L.get("start_date"), "end_date": L.get("end_date"),
         "mode": L.get("mode"), "base_cash": L.get("base_cash"),
