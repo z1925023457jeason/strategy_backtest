@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>策略工作台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>策略工作台</h1>
+      <div class="sub">红利质量 · 低估值成长（改进版 v3）· 回测 / 模拟盘 / 实盘 三口径</div>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="cfg" class="on">配置</button>
+    <button data-tab="rule">规则</button>
+    <button data-tab="pick">选股</button>
+    <button data-tab="trade">交易</button>
+    <button data-tab="hold">持仓</button>
+    <button data-tab="period">周期</button>
+    <button data-tab="next">下期计划</button>
+    <button data-tab="ret">收益</button>
+  </nav>
+
+  <!-- 配置 -->
+  <section class="tab on" id="tab-cfg">
+    <div class="bar"><span class="scope bt">回测 · 试算</span><span class="small muted">配置只影响回测基准与模拟盘重算；实盘账本按实际成交与人工回填计算，不受此页影响</span></div>
+    <div class="grid3">
+      <div class="pgroup">
+        <div class="gt"><span>资金与持仓</span></div>
+        <div class="prow"><label>初始资金</label><span><input type="number" id="c_init" step="10" min="1"><span class="unit">万元</span></span></div>
+        <div class="prow"><label>持股上限</label><span><select id="c_n" style="width:158px"></select></span></div>
+        <div class="prow"><label class="faint small">调仓频率</label><span class="faint small">每季一次（固定）</span></div>
+      </div>
+      <div class="pgroup">
+        <div class="gt"><span>交易成本（单边）</span></div>
+        <div class="prow"><label>买入费率</label><span><input type="number" id="c_fb" step="0.01" min="0"><span class="unit">%</span></span></div>
+        <div class="prow"><label>卖出费率</label><span><input type="number" id="c_fs" step="0.01" min="0"><span class="unit">%</span></span></div>
+        <div class="prow"><label class="faint small">默认</label><span class="faint small">买 0.10% / 卖 0.15%</span></div>
+      </div>
+      <div class="pgroup">
+        <div class="gt"><span>生效方式</span></div>
+        <div class="hint small">改完即时生效，全站（选股 / 交易 / 持仓 / 周期 / 收益）按当前配置重算。</div>
+        <div class="hint small" style="margin-top:6px">· 初始资金、费率：<b>账本重放</b>——沿用原始成交股数，金额与净值按资金等比缩放，忽略 100 股整手取整。<br>· 持股上限：切换<b>完整重跑</b>的回测变体（5 / 8 / 10 / 15 / 20 只），成交与持仓均为该变体真实记录。</div>
+        <div style="margin-top:8px"><button class="btn" id="btnCfgReset">恢复默认配置</button></div>
+      </div>
+    </div>
+    <div class="grid4" id="cfgCards" style="margin-top:12px"></div>
+    <div class="card" style="margin-top:12px;padding:0;overflow:hidden">
+      <div style="padding:12px 16px 6px;font-weight:600">与默认配置对比 <span class="small muted" style="font-weight:400">默认：初始资金 100 万 · 买 0.10% / 卖 0.15% · 持股上限 10 只</span></div>
+      <div class="cmpWrap"><table id="cfgCmp"></table></div>
+    </div>
+    <div class="hint" id="cfgHint" style="margin-top:10px"></div>
+  </section>
+
+  <!-- 规则 -->
+  <section class="tab" id="tab-rule">
+    <div class="bar">
+      <span class="small muted">规则版本</span>
+      <select id="verSel"></select>
+      <span class="scope bt">回测 · 试算</span>
+      <span class="small muted" id="verNote"></span>
+      <span class="sp"></span>
+      <button class="btn" id="btnReset">恢复默认</button>
+    </div>
+    <div class="grid2" id="ruleForm"></div>
+    <div class="simbar">
+      <span class="small muted">试算期次</span>
+      <select id="simPeriod"></select>
+      <button class="btn" id="btnSim">试算</button>
+      <button class="btn primary" id="btnSave">保存为新版本</button>
+      <span class="small muted">改完参数先试算，再决定是否保存</span>
+    </div>
+    <div class="simout" id="simOut"></div>
+    <div class="hint" style="margin-top:10px">试算只重算所选期次的选股（阈值 / 权重 / 缓冲 / 行业上限 / 开关），使用当期已有的候选池，<b>持股上限取「配置」页当前值</b>；改分红池口径（支付率区间影响池成员）、调仓频率、单只上限、费率需要重跑回测，不参与试算。历史期次固定按 v3 生成，保存新版本只作用于之后的新期次。</div>
+  </section>
+
+  <!-- 选股 -->
+  <section class="tab" id="tab-pick">
+    <div class="bar">
+      <span class="small muted">期次</span>
+      <select id="pickPeriod"></select>
+      <span class="scope bt">回测信号</span>
+      <span class="sp"></span>
+      <span class="small muted" id="pickMeta"></span>
+    </div>
+    <div class="grid4" id="pickCards" style="margin-bottom:12px"></div>
+    <div class="card" style="padding:0;overflow:auto;max-height:520px">
+      <table id="pickTable"></table>
+    </div>
+    <div id="pickMore" style="margin-top:8px"></div>
+    <div style="margin-top:16px">
+      <div class="bar" style="margin-bottom:8px">
+        <span style="font-weight:600">淘汰诊断</span>
+        <span class="small muted">点击某一项只看该类；计数为该期候选数</span>
+        <span class="sp"></span>
+        <button class="btn" id="btnClearDiag" style="display:none">清除筛选</button>
+      </div>
+      <div class="diag" id="diag"></div>
+    </div>
+  </section>
+
+  <!-- 交易 -->
+  <section class="tab" id="tab-trade">
+    <div class="bar">
+      <span class="small muted">调仓日</span>
+      <select id="tradePeriod"></select>
+      <span class="sp"></span>
+      <div class="seg" id="tradeMode">
+        <button data-mode="paper" class="on">模拟盘</button>
+        <button data-mode="manual">实盘回填</button>
+      </div>
+      <span class="scope" id="tradeScope"></span>
+    </div>
+    <div class="grid4" id="tradeCards" style="margin-bottom:8px"></div>
+    <div class="bar" id="ledgerSetup" style="margin:0 0 8px">
+      <span class="small muted">实盘账本设置</span>
+      <span class="small muted">起始期</span>
+      <select id="accStart" style="font-size:12px"></select>
+      <span class="small muted">期初资金</span>
+      <input type="number" id="accCash" step="10000" min="0" placeholder="跟随配置" style="width:120px;font-size:12px;padding:3px 6px">
+      <button class="btn" id="btnAccSave">保存</button>
+      <span class="small muted" id="accNote"></span>
+    </div>
+    <div class="hint" id="tradeLedger" style="margin:0 0 12px"></div>
+    <div class="card" style="padding:0;overflow:auto;max-height:520px">
+      <table id="tradeTable"></table>
+    </div>
+    <div class="hint" id="tradeHint" style="margin-top:10px"></div>
+  </section>
+
+  <!-- 持仓 -->
+  <section class="tab" id="tab-hold">
+    <div class="bar">
+      <span class="small muted">调仓日</span>
+      <select id="holdPeriod"></select>
+      <span class="scope" id="holdScope"></span>
+      <span class="sp"></span>
+      <span class="small muted" id="holdMeta"></span>
+    </div>
+    <div class="grid4" id="holdCards" style="margin-bottom:12px"></div>
+    <div class="card" style="padding:0;overflow:auto;max-height:560px">
+      <table id="holdTable"></table>
+    </div>
+    <div class="hint" id="holdHint" style="margin-top:10px">点击任意持仓行，展开「持有理由」：该期候选排名与得分、是否入选、首次买入日、累计买卖笔数。</div>
+  </section>
+
+  <!-- 周期 -->
+  <section class="tab" id="tab-period">
+    <div class="bar">
+      <span class="small muted" id="perMeta"></span>
+      <span class="sp"></span>
+      <div class="seg" id="perScope">
+        <button data-scope="paper" class="on">模拟盘</button>
+        <button data-scope="live">实盘</button>
+      </div>
+      <span class="scope" id="perScopeBadge"></span>
+      <span class="small muted">点击任意一行展开该期持仓与收益明细</span>
+    </div>
+    <div class="card" style="margin-bottom:12px">
+      <div class="bar" style="margin-bottom:4px">
+        <span style="font-weight:600">三口径累计净值</span>
+        <span class="small muted">回测基准（v3 默认） / 模拟盘（当前配置） / 实盘账本（自首个回填期起）</span>
+      </div>
+      <div class="legend" id="perLegend"></div>
+      <div id="perChart"></div>
+    </div>
+    <div class="card" style="padding:0;overflow:auto;max-height:760px">
+      <table id="perTable"></table>
+    </div>
+    <div class="pager" id="perPager"></div>
+    <div class="hint" style="margin-top:10px">区间口径：每期为「调仓日前一交易日收盘 → 下一调仓日前一交易日收盘」（首期从 2021-10-15 建仓日收盘起算），因此各期收益首尾相接、复利后等于累计收益；区间包含调仓日当天的隔夜跳空与换仓后日内变动。持仓明细的收益贡献按「(期末价 − 期初价) × 股数 ÷ 期初资产」计算，合计与期间收益的差异来自调仓日隔夜跳空、现金仓位与交易费用。</div>
+  </section>
+
+  <!-- 下期计划 -->
+  <section class="tab" id="tab-next">
+    <div class="bar">
+      <span style="font-weight:600">下期调仓计划</span>
+      <span class="scope plan">计划 · 未成交</span>
+      <span class="small muted" id="nextMeta"></span>
+      <span class="sp"></span>
+      <span class="small muted">持仓来源</span>
+      <select id="nextSource" style="font-size:12px;padding:3px 6px">
+        <option value="ledger">实盘账本</option>
+        <option value="backtest">回测账本</option>
+      </select>
+      <label class="small muted" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="nextOnline" style="accent-color:#1c1c1a"> 联网更新数据</label>
+      <button class="btn primary" id="btnRunQuarter">运行选股</button>
+      <span class="small muted" id="nextJob"></span>
+    </div>
+    <div class="hint" id="nextWarn" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn)"></div>
+    <div class="grid4" id="nextCards" style="margin-bottom:12px"></div>
+    <div class="grid2">
+      <div class="card" style="padding:0;overflow:auto">
+        <div style="padding:12px 16px 6px;font-weight:600">交易计划</div>
+        <table id="nextPlan"></table>
+      </div>
+      <div class="card" style="padding:0;overflow:auto">
+        <div style="padding:12px 16px 6px;font-weight:600">当前持仓 <span class="small muted" id="nextPosSrc" style="font-weight:400">（来自实盘账本）</span></div>
+        <table id="nextPos"></table>
+      </div>
+    </div>
+    <div class="card" style="padding:0;overflow:auto;margin-top:12px">
+      <div style="padding:12px 16px 6px;font-weight:600">本期入选股票</div>
+      <table id="nextPicks"></table>
+    </div>
+    <div class="hint" style="margin-top:10px">「运行选股」调用 <code>run_quarter.py</code>：默认离线，用本地最新数据复算红利池与名单（数秒完成）；勾选「联网更新数据」会先抓取最新财报 / 分红 / 行情，耗时更久。持仓来源可选「实盘账本」（工作台账本里的持仓与现金，回填成交 / 未成交 / 出入金都会体现）或「回测账本」（<code>improved_trades.csv</code>）；实盘账本尚未建立时自动回退到回测账本。计划按调仓日开盘价估算，未考虑涨跌停与整手取整。</div>
+    <details id="nextLogBox" style="margin-top:10px;display:none">
+      <summary class="small muted" style="cursor:pointer">最近一次运行日志</summary>
+      <pre id="nextLog" style="margin-top:8px;padding:12px 14px;background:#1c1c1a;color:#e8e6df;border-radius:10px;font-size:11.5px;line-height:1.6;overflow:auto;max-height:320px;white-space:pre-wrap"></pre>
+    </details>
+  </section>
+
+  <!-- 收益 -->
+  <section class="tab" id="tab-ret">
+    <div class="bar">
+      <span style="font-weight:600">收益口径</span>
+      <div class="seg" id="retScope">
+        <button data-scope="bt">回测基准</button>
+        <button data-scope="paper" class="on">模拟盘</button>
+        <button data-scope="live">实盘</button>
+      </div>
+      <span class="scope" id="retScopeBadge"></span>
+      <span class="small muted">指标卡与分年度表随所选口径切换；下方净值曲线同时画三条</span>
+    </div>
+    <div class="grid4" id="retCards" style="margin-bottom:8px"></div>
+    <div class="hint" id="retLine" style="margin-bottom:12px"></div>
+    <div class="card">
+      <div class="bar" style="margin-bottom:6px">
+        <span style="font-weight:600">净值曲线</span>
+        <span class="small muted">2021-10-15 归一为 1，前复权；按当前配置重算</span>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div id="chartBox"><div id="tip"></div></div>
+    </div>
+    <div class="grid2" style="margin-top:14px">
+      <div class="card" style="padding:0;overflow:hidden">
+        <div style="padding:12px 16px 6px;font-weight:600">分年度收益 <span class="small muted" id="yearTitle" style="font-weight:400"></span></div>
+        <table id="yearTable"></table>
+      </div>
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:8px">口径说明</div>
+        <div class="hint" id="retNote"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    口径说明：<b>回测基准</b>为 v3 默认配置（100 万、10 只、买 0.10% / 卖 0.15%）的完整回测；<b>模拟盘</b>为当前配置下的回测撮合（改资金 / 费率走账本重放，改持股上限切换完整重跑变体）；<b>实盘账本</b>以计划成交为骨架、叠加人工回填（成交价 / 股数 / 未成交 / 费用）与出入金，按收盘价逐日估值，未回填期次按计划价假设成交。下期计划为计划口径，尚未成交；持仓来源默认取<b>实盘账本</b>（可用交易页「实盘账本设置」指定起始期与期初资金），实盘账本未建立时回退到回测账本。
+  </footer>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

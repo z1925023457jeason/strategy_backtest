@@ -1,0 +1,163 @@
+{
+ "asof": "2026-12-25",
+ "trade_date": "2027-01-04",
+ "preview": true,
+ "rd": "2026-09-30",
+ "win": [
+  2023,
+  2024,
+  2025
+ ],
+ "rule": {
+  "N": 10,
+  "buffer": 15,
+  "freq": "Q",
+  "weights": {
+   "peg": 0.4,
+   "dy": 0.3,
+   "roe": 0.3
+  },
+  "pe_max": 25,
+  "roe_min": 3,
+  "ystz_min": 5,
+  "ded_share_min": 0.8,
+  "peg_min": 0.2,
+  "peg_max": 1.5,
+  "g_cap": 100,
+  "payout_min": 0.3,
+  "payout_max": 1.0,
+  "dy_min": 2.5,
+  "ind_cap": 0.3,
+  "max_single": 0.1
+ },
+ "source": "backtest",
+ "source_sig": "",
+ "source_start": null,
+ "source_end": "2026-12-25",
+ "source_mode": null,
+ "pool": {
+  "active": 4427,
+  "eligible": 3352,
+  "size": 335
+ },
+ "qualified": 4,
+ "chosen": [
+  "605098",
+  "603317",
+  "300932",
+  "603132"
+ ],
+ "picks": [
+  {
+   "rank": 1,
+   "code": "605098",
+   "name": "行动教育",
+   "ind": "教育",
+   "pe": 18.92,
+   "peg": 0.75,
+   "dy": 3.65,
+   "roe": 22.52,
+   "ystz": 16.14,
+   "g": 25.24,
+   "score": 0.6,
+   "in_chosen": true
+  },
+  {
+   "rank": 2,
+   "code": "300932",
+   "name": "三友联众",
+   "ind": "电网设备",
+   "pe": 20.0,
+   "peg": 0.221,
+   "dy": 2.83,
+   "roe": 6.97,
+   "ystz": 18.85,
+   "g": 90.38,
+   "score": 0.5,
+   "in_chosen": true
+  },
+  {
+   "rank": 3,
+   "code": "603132",
+   "name": "金徽股份",
+   "ind": "工业金属",
+   "pe": 18.65,
+   "peg": 0.252,
+   "dy": 2.83,
+   "roe": 18.9,
+   "ystz": 42.67,
+   "g": 73.95,
+   "score": 0.4667,
+   "in_chosen": true
+  },
+  {
+   "rank": 4,
+   "code": "603317",
+   "name": "天味食品",
+   "ind": "调味发酵品Ⅱ",
+   "pe": 21.84,
+   "peg": 0.679,
+   "dy": 3.17,
+   "roe": 12.4,
+   "ystz": 35.95,
+   "g": 32.15,
+   "score": 0.4333,
+   "in_chosen": true
+  }
+ ],
+ "positions": [
+  {
+   "code": "603317",
+   "name": "天味食品",
+   "shares": 18300,
+   "price": 15.77,
+   "avg_cost": null,
+   "value": 288591.0
+  },
+  {
+   "code": "605098",
+   "name": "行动教育",
+   "shares": 4400,
+   "price": 59.8,
+   "avg_cost": null,
+   "value": 263120.0
+  }
+ ],
+ "total": 2397334.06,
+ "cash": 1845623.06,
+ "target_per": 239733.41,
+ "plan": {
+  "buy": [
+   {
+    "code": "300932",
+    "name": "三友联众",
+    "shares": 32300,
+    "price": 7.4,
+    "amount": 239020.0
+   },
+   {
+    "code": "603132",
+    "name": "金徽股份",
+    "shares": 14900,
+    "price": 16.04,
+    "amount": 238996.0
+   }
+  ],
+  "sell": [],
+  "trim": [
+   {
+    "code": "605098",
+    "name": "行动教育",
+    "shares": 300,
+    "price": 59.8
+   },
+   {
+    "code": "603317",
+    "name": "天味食品",
+    "shares": 3000,
+    "price": 15.77
+   }
+  ],
+  "hold": []
+ }
+}

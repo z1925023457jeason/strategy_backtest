@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""数据管道：读取回测产物、实盘账本重放、后台执行 run_quarter.py 选股脚本。"""
+import bisect
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+from . import ledger, store
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WB_DIR = os.path.abspath(os.path.join(HERE, ".."))
+SB_DIR = os.path.abspath(os.path.join(WB_DIR, ".."))          # strategy_backtest
+RES_DIR = os.path.join(SB_DIR, "results")
+KLINE_DIR = os.path.join(SB_DIR, "data", "kline")
+RUN_QUARTER = os.path.join(SB_DIR, "run_quarter.py")
+LEDGER_SNAPSHOT = os.path.join(RES_DIR, "ledger_snapshot.json")
+
+# 持股上限可选值（与 13_proto_data.py 的 VARIANTS 一致）
+VARIANT_LIST = [5, 8, 10, 15, 20]
+
+_cache = {"mtime": None, "data": None}
+_ledger_cache = {"key": None, "data": None}
+_kline_cache = {}
+_lock = threading.RLock()
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_bootstrap():
+    """prototype_data.json（按 mtime 缓存，避免每次请求重复解析 1.2MB JSON）"""
+    path = os.path.join(RES_DIR, "prototype_data.json")
+    mt = os.path.getmtime(path)
+    with _lock:
+        if _cache["mtime"] != mt or _cache["data"] is None:
+            _cache["data"] = _read_json(path)
+            _cache["mtime"] = mt
+        return _cache["data"]
+
+
+def default_config():
+    meta = load_bootstrap()["meta"]
+    return {"init_cash": meta["init_cash"], "fee_buy": meta["fee_buy"],
+            "fee_sell": meta["fee_sell"], "top_n": meta["default_N"]}
+
+
+def effective_config():
+    return store.get_config() or default_config()
+
+
+def next_quarter():
+    path = os.path.join(RES_DIR, "next_quarter.json")
+    if not os.path.exists(path):
+        return {"exists": False, "data": None, "updated_at": None,
+                "ledger_exists": _ledger_exists(), "preferred_source": "ledger" if _ledger_exists() else "backtest"}
+    data = _read_json(path)
+    out = {"exists": True, "data": data,
+           "updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path)))}
+    # 当前实盘账本状态：判断计划是否落后于账本、以及默认应使用的持仓来源
+    led_exists = False
+    cur_sig = ""
+    try:
+        L = get_ledger()
+        led_exists = bool(L.get("exists"))
+        if led_exists:
+            cur_sig = _snapshot_sig(L)
+    except Exception:  # noqa: BLE001
+        pass
+    out["ledger_exists"] = led_exists
+    out["preferred_source"] = "ledger" if led_exists else "backtest"
+    stale, reason = False, ""
+    if data.get("source") == "ledger":
+        if led_exists and data.get("source_sig") and data.get("source_sig") != cur_sig:
+            stale = True
+            reason = "实盘账本已变化（回填成交 / 配置 / 出入金）"
+        elif not led_exists:
+            stale = True
+            reason = "实盘账本当前不可用"
+    out["stale"] = stale
+    out["stale_reason"] = reason
+    return out
+
+
+def _ledger_exists():
+    try:
+        return bool(get_ledger().get("exists"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _snapshot_sig(L):
+    """实盘账本内容指纹：持仓（代码/股数/成本）+ 现金 + 截止日 + 持股上限。"""
+    payload = {
+        "end": L.get("end_date"),
+        "cash": round(float(L.get("cash")[-1]) if L.get("cash") else 0.0, 2),
+        "top_n": (L.get("config") or {}).get("top_n"),
+        "pos": sorted([p["code"], int(p["shares"]), round(float(p.get("avg_cost") or 0), 4)]
+                      for p in (L.get("positions") or [])),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:16]
+
+
+def ledger_snapshot():
+    """把当前实盘账本整理成 run_quarter.py 可读的快照（持仓、现金、配置、指纹）。"""
+    L = get_ledger()
+    if not L.get("exists"):
+        return {"exists": False, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "sig": "", "positions": []}
+    return {
+        "exists": True,
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "start_date": L.get("start_date"), "end_date": L.get("end_date"),
+        "mode": L.get("mode"), "base_cash": L.get("base_cash"),
+        "cash": round(float(L["cash"][-1]), 2), "total": round(float(L["total"][-1]), 2),
+        "config": L.get("config"),
+        "positions": [{"code": p["code"], "name": p.get("name", ""), "shares": p["shares"],
+                       "avg_cost": p.get("avg_cost"), "price": p.get("price"),
+                       "mv": p.get("mv"), "weight": p.get("weight"),
+                       "open_date": p.get("open_date")} for p in (L.get("positions") or [])],
+        "sig": _snapshot_sig(L),
+    }
+
+
+def write_ledger_snapshot():
+    """写出 results/ledger_snapshot.json（内容未变不重写），返回快照字典。"""
+    snap = ledger_snapshot()
+    raw = json.dumps(snap, ensure_ascii=False, indent=1)
+    old = None
+    if os.path.exists(LEDGER_SNAPSHOT):
+        try:
+            old = open(LEDGER_SNAPSHOT, encoding="utf-8").read()
+        except Exception:  # noqa: BLE001
+            old = None
+    if old != raw:
+        tmp = LEDGER_SNAPSHOT + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(raw)
+        os.replace(tmp, LEDGER_SNAPSHOT)
+    return snap
+
+
+# ---------- 实盘账本 ----------
+def _close_loader():
+    """返回 close_on(code, date)：读 data/kline/{code}.json（[open, close, high, low, vol]），取 <= date 的最近收盘价。"""
+    def close_on(code, d):
+        ent = _kline_cache.get(code)
+        if ent is None:
+            path = os.path.join(KLINE_DIR, "%s.json" % code)
+            try:
+                raw = _read_json(path)
+                ds = sorted(raw)
+                closes = [float(raw[x][1]) for x in ds]
+                ent = (ds, closes)
+            except Exception:  # noqa: BLE001
+                ent = ([], [])
+            _kline_cache[code] = ent
+        ds, closes = ent
+        if not ds:
+            return None
+        j = bisect.bisect_right(ds, d) - 1
+        return closes[j] if j >= 0 else None
+    return close_on
+
+
+def get_ledger():
+    bs = load_bootstrap()
+    cfg = effective_config()
+    acct = store.get_account()
+    fills = store.list_fills()
+    flows = store.list_cash_flows()
+    sig = json.dumps([
+        cfg["init_cash"], cfg["fee_buy"], cfg["fee_sell"], cfg["top_n"],
+        acct.get("mode"), acct.get("base_cash"), acct.get("start_date"),
+        [(f["period"], f["plan_key"], f["code"], f["side"], f["price"], f["shares"], f["fee"], f["status"]) for f in fills],
+        [(c["date"], c["amount"]) for c in flows],
+    ], ensure_ascii=False)
+    with _lock:
+        if _ledger_cache["key"] == sig and _ledger_cache["data"] is not None:
+            data = _ledger_cache["data"]
+        else:
+            data = ledger.compute(bs, cfg, acct, fills, flows, _close_loader())
+            data["fills"] = fills
+            data["cash_flows"] = flows
+            data["config"] = {"init_cash": cfg["init_cash"], "fee_buy": cfg["fee_buy"],
+                              "fee_sell": cfg["fee_sell"], "top_n": cfg["top_n"]}
+            data["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            nav_rows = []
+            for d, t, c, m, n, nav in zip(data["dates"], data["total"], data["cash"], data["mv"],
+                                          data["npos"], data["nav"]):
+                nav_rows.append({"date": d, "total": t, "cash": c, "mv": m, "npos": n,
+                                 "units": (t / nav) if nav else 0.0, "nav": nav})
+            try:
+                store.replace_ledger_snapshot(data["positions"] if data["exists"] else [], nav_rows)
+            except Exception as e:  # noqa: BLE001
+                data["warnings"] = list(data.get("warnings") or []) + ["账本快照写库失败：%s" % e]
+            _ledger_cache["key"] = sig
+            _ledger_cache["data"] = data
+    return data
+
+
+def fills_from_overrides(period, ov):
+    """兼容旧版 PUT /api/fills：{key: price} → trade_fill 行（按当前持股上限变体的计划股数补全）。"""
+    cfg = effective_config()
+    variant = load_bootstrap()["variants"][str(cfg["top_n"])]
+    plan = variant["trades"].get(period) or []
+    out = []
+    for j, t in enumerate(plan):
+        key = "%s_%s_%d" % (t[0], t[2], j)
+        if key not in ov:
+            continue
+        price = float(ov[key])
+        sh = int(t[4])
+        fee = price * sh * (cfg["fee_buy"] if t[2] == "B" else cfg["fee_sell"])
+        out.append({"plan_key": key, "code": t[0], "side": t[2], "trade_time": period,
+                    "price": price, "shares": sh, "amount": price * sh, "fee": round(fee, 2),
+                    "status": "filled", "note": "旧版回填迁移"})
+    return out
+
+
+def migrate_legacy_overrides():
+    """把旧表 fill_override 的成交价回填迁入 trade_fill（mode='manual'），随后删除旧表。"""
+    ov = store.legacy_overrides()
+    migrated = 0
+    if ov:
+        for period, mp in ov.items():
+            fills = fills_from_overrides(period, mp)
+            if fills:
+                store.set_period_fills(period, fills)
+                migrated += len(fills)
+    store.drop_legacy_overrides()
+    return migrated
+
+
+# ---------- 后台任务 ----------
+def _run_quarter_job(jid, cmd):
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        proc = subprocess.run(cmd, cwd=SB_DIR, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=1800, env=env)
+        log = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+        status = "done" if proc.returncode == 0 else "failed"
+        if proc.returncode != 0:
+            log += "\n[exit code %d]" % proc.returncode
+        store.update_job(jid, status, log=log[-60000:], finished=True)
+    except subprocess.TimeoutExpired:
+        store.update_job(jid, "failed", log="运行超时（1800 秒）", finished=True)
+    except Exception as e:  # noqa: BLE001
+        store.update_job(jid, "failed", log="启动脚本失败：%s" % e, finished=True)
+
+
+def start_quarter_job(offline=True, date="", asof="", source="auto"):
+    """启动后台选股任务；已有运行中的任务时返回 (None, running_job)。
+    source: auto（有实盘账本用实盘）/ ledger / backtest。"""
+    with _lock:
+        running = store.running_job("run_quarter")
+        if running:
+            return None, running
+        params = {"offline": bool(offline), "date": date or "", "asof": asof or "",
+                  "source": source or "auto"}
+        job = store.create_job("run_quarter", params)
+    cmd = [sys.executable, RUN_QUARTER]
+    if offline:
+        cmd.append("--offline")
+    if date:
+        cmd += ["--date", date]
+    if asof:
+        cmd += ["--asof", asof]
+    if source in ("ledger", "backtest"):
+        if source == "ledger":
+            try:
+                write_ledger_snapshot()
+            except Exception as e:  # noqa: BLE001
+                print("⚠ 写实盘账本快照失败：%s" % e)
+        cmd += ["--source", source, "--ledger", LEDGER_SNAPSHOT]
+    t = threading.Thread(target=_run_quarter_job, args=(job["id"], cmd), daemon=True)
+    t.start()
+    return store.get_job(job["id"]), None
