@@ -11,7 +11,7 @@
   python run_quarter.py --source backtest  # 持仓与现金取回测账本 improved_trades.csv
   # --source auto（默认）：存在实盘账本快照则用实盘，否则回测
 """
-import argparse, csv, datetime, importlib.util, json, os, sys, time, urllib.request
+import argparse, csv, datetime, importlib.util, json, math, os, sys, time, urllib.request
 from collections import defaultdict, Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -492,6 +492,38 @@ def main():
         else:
             plan["hold"].append({"code": c, "name": nm, "shares": pos.get(c, 0), "price": p})
 
+    # ---------------- 资金校验 ----------------
+    # 计划按当前资金规模测算：目标金额不足 1 手 / 合格标的少于持股上限 / 建仓后现金过高时给出提示
+    buy_amt = sum(b["amount"] for b in plan["buy"])
+    sell_amt = sum((s.get("shares") or 0) * (s.get("price") or 0) for s in plan["sell"])
+    trim_amt = sum((t.get("shares") or 0) * (t.get("price") or 0) for t in plan["trim"])
+    lcfg = (led_meta or {}).get("config") or {}
+    fb = lcfg.get("fee_buy") if lcfg.get("fee_buy") is not None else 0.001
+    fs = lcfg.get("fee_sell") if lcfg.get("fee_sell") is not None else 0.0015
+    est_cash = cash0 + sell_amt + trim_amt - buy_amt - buy_amt * fb - (sell_amt + trim_amt) * fs
+    est_cash_ratio = (est_cash / total) if total > 0 else 0.0
+    skips = plan.get("skip") or []
+    fund_warn = []
+    if skips:
+        names = "、".join("%s（%.2f 元/股，1 手约 ¥%.0f）" % (
+            s.get("name") or s["code"], s.get("price") or 0, (s.get("price") or 0) * 100) for s in skips)
+        fund_warn.append("目标单只金额 ¥%.0f 不足以买入 1 手，%d 只被跳过：%s" % (target, len(skips), names))
+    if chosen and len(chosen) < int(CFG["N"]):
+        fund_warn.append("通过硬条件仅 %d 只，少于持股上限 %d 只，本期按 %d 只等权测算" % (
+            len(chosen), CFG["N"], len(chosen)))
+    min_cap = 0.0
+    if chosen:
+        max_lot = max((px.get(c) or 0) * 100 for c in chosen)
+        w = min(1.0 / len(chosen), CFG["max_single"] or 1.0)
+        if max_lot > 0 and w > 0:
+            min_cap = max_lot / w
+        if skips and min_cap > 0:
+            fund_warn.append("按单只上限 %.0f%% 计，覆盖全部入选股各 1 手至少需资金 ¥%.0f（约 ¥%.0f 万）" % (
+                (CFG["max_single"] or 0) * 100, min_cap, math.ceil(min_cap / 10000)))
+    if est_cash_ratio > 0.5:
+        fund_warn.append("按此计划建仓后预计现金占比 %.1f%%（留现金 ¥%.0f），显著高于回测平均现金占比（约 34%%）" % (
+            est_cash_ratio * 100, est_cash))
+
     out = {
         "asof": asof_s, "trade_date": trade_date.isoformat(), "preview": preview,
         "rd": rd, "win": win, "rule": CFG,
@@ -510,6 +542,18 @@ def main():
                        "value": round(sh * (px.get(c) or 0), 2)}
                       for c, sh in pos.items()],
         "total": round(total, 2), "cash": round(cash0, 2), "target_per": round(target, 2),
+        "fund": {
+            "n_chosen": len(chosen),
+            "n_buy": len(plan["buy"]),
+            "buy_amount": round(buy_amt, 2),
+            "sell_amount": round(sell_amt + trim_amt, 2),
+            "est_cash": round(est_cash, 2),
+            "cash_ratio": round(est_cash_ratio, 4),
+            "invested_ratio": round(1 - est_cash_ratio, 4),
+            "n_skip": len(skips),
+            "min_capital": round(min_cap, 0) if min_cap else None,
+            "warnings": fund_warn,
+        },
         "plan": plan,
     }
     json.dump(out, open(os.path.join(RES, "next_quarter.json"), "w", encoding="utf-8"),
@@ -534,6 +578,10 @@ def main():
         print("  持有 %s %s %d 股" % (h["code"], h.get("name", ""), h["shares"]))
     for s in plan.get("skip", []):
         print("  跳过 %s %s（%s）" % (s["code"], s.get("name", ""), s.get("reason", "")))
+    print("  资金校验：预计买入 %.0f 元（%d 只）→ 建仓后现金 %.0f 元（%.1f%%）"
+          % (buy_amt, len(plan["buy"]), est_cash, est_cash_ratio * 100))
+    for w in fund_warn:
+        print("  ⚠ %s" % w)
     print("\n已写入 results/next_quarter.json")
 
 

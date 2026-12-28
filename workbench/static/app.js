@@ -1650,7 +1650,7 @@ function renderNextView(d){
     document.getElementById('nextCards').innerHTML = '';
     ['nextPlan','nextPos','nextPicks'].forEach(id=> document.getElementById(id).innerHTML = emptyTb('暂无数据'));
     document.getElementById('nextPosSrc').textContent = '';
-    if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join(' '); }
+    if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join('\n'); }
     return;
   }
   const srcLabel = q.source==='ledger' ? '实盘账本' : '回测账本';
@@ -1667,17 +1667,25 @@ function renderNextView(d){
       ? '当前计划基于回测账本生成；已切换为实盘持仓口径，点「运行选股」按实盘账本重算。'
       : '当前计划基于实盘账本生成，但实盘账本当前不可用，建议切回回测账本重跑。');
   }
-  if(d.stale) warn.push((d.stale_reason || '实盘账本已变化') + '，当前计划基于旧账本，建议重新运行选股。');
-  if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join(' '); }
+  if(d.stale) warn.push((d.stale_reason || '实盘账本已变化') + '，建议重新运行选股。');
+  if(q.preview){
+    warn.push(`当前为预演版：决策基准 ${q.asof}，正式版需在 ${d.final_asof||'调仓日前一交易日'} 收盘后重跑；重跑时请勾选「联网更新数据」，否则候选池行情可能仍停留在旧日期。`);
+  }
+  ((q.fund && q.fund.warnings) || []).forEach(w=> warn.push('资金校验：' + w + '。'));
+  if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join('\n'); }
   document.getElementById('nextPosSrc').textContent = q.source==='ledger'
     ? (srcPending ? '（来自实盘账本 · 空仓起步）' : `（来自实盘账本，截至 ${q.source_end}）`)
     : `（来自回测账本${q.source_end?'，截至 '+q.source_end:''}）`;
   const posPct = q.total ? (q.chosen.length*q.target_per/q.total*100) : 0;
+  const fund = q.fund || null;
+  const card4 = fund
+    ? ['计划买入 / 建仓后现金', `${fund.n_buy} 只 · ¥${num(fund.buy_amount,0)}<div class="small muted" style="font-weight:400">投入 ${(fund.invested_ratio*100).toFixed(1)}% · 留现金 ${(fund.cash_ratio*100).toFixed(1)}%</div>`]
+    : ['目标仓位', `${q.chosen.length} 只 · ${posPct.toFixed(1)}%`];
   document.getElementById('nextCards').innerHTML = [
     ['调仓日', q.trade_date + (q.preview?'（预演）':'')],
     ['候选池 / 合格 / 入选', `${q.pool.size} / ${q.qualified} / ${q.chosen.length}`],
     ['总资产 · 现金', '¥'+num(q.total,0)+' · ¥'+num(q.cash,0)],
-    ['目标仓位', `${q.chosen.length} 只 · ${posPct.toFixed(1)}%`],
+    card4,
   ].map(([k,v])=>`<div class="metric"><div class="k">${k}</div><div class="v" style="font-size:17px">${v}</div></div>`).join('');
 
   // 交易计划

@@ -208,7 +208,7 @@
       <button class="btn primary" id="btnRunQuarter">运行选股</button>
       <span class="small muted" id="nextJob"></span>
     </div>
-    <div class="hint" id="nextWarn" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn)"></div>
+    <div class="hint" id="nextWarn" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn);white-space:pre-line"></div>
     <div class="hint" id="nextInfo" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:8px;background:#f4f2ec;color:var(--muted)"></div>
     <div class="grid4" id="nextCards" style="margin-bottom:12px"></div>
     <div class="grid2">
@@ -225,7 +225,7 @@
       <div style="padding:12px 16px 6px;font-weight:600">本期入选股票</div>
       <table id="nextPicks"></table>
     </div>
-    <div class="hint" style="margin-top:10px">「运行选股」调用 <code>run_quarter.py</code>：默认离线，用本地最新数据复算红利池与名单（数秒完成）；勾选「联网更新数据」会先抓取最新财报 / 分红 / 行情，耗时更久。持仓来源可选「实盘账本」（工作台账本里的持仓与现金，回填成交 / 未成交 / 出入金都会体现）或「回测账本」（<code>improved_trades.csv</code>）；实盘账本尚未建立时自动回退到回测账本。计划按调仓日开盘价估算，未考虑涨跌停与整手取整。</div>
+    <div class="hint" style="margin-top:10px">「运行选股」调用 <code>run_quarter.py</code>：默认离线，用本地最新数据复算红利池与名单（数秒完成）；勾选「联网更新数据」会先抓取最新财报 / 分红 / 行情（正式版建议勾选，确保候选池行情更新到决策基准日），耗时更久。持仓来源可选「实盘账本」（工作台账本里的持仓与现金，回填成交 / 未成交 / 出入金都会体现）或「回测账本」（<code>improved_trades.csv</code>）；实盘账本尚未建立时自动回退到回测账本。计划按调仓日开盘价估算，未考虑涨跌停与整手取整；资金校验仅提示不足 1 手 / 现金占比偏高等风险，不改动计划本身。</div>
     <details id="nextLogBox" style="margin-top:10px;display:none">
       <summary class="small muted" style="cursor:pointer">最近一次运行日志</summary>
       <pre id="nextLog" style="margin-top:8px;padding:12px 14px;background:#1c1c1a;color:#e8e6df;border-radius:10px;font-size:11.5px;line-height:1.6;overflow:auto;max-height:320px;white-space:pre-wrap"></pre>

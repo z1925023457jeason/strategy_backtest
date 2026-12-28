@@ -89,17 +89,37 @@ def next_quarter():
     out["ledger_start"] = led_start
     out["ledger_cash"] = led_cash
     out["preferred_source"] = "ledger" if led_exists else "backtest"
-    stale, reason = False, ""
+    latest = _market_date()
+    out["market_date"] = latest
+    try:
+        td = str(data.get("trade_date") or "")
+        out["final_asof"] = str(trade_cal.prev_trading_day(td)) if td else ""
+    except Exception:  # noqa: BLE001
+        out["final_asof"] = ""
+    reasons = []
     if data.get("source") == "ledger":
         if led_exists and data.get("source_sig") and data.get("source_sig") != cur_sig:
-            stale = True
-            reason = "实盘账本已变化（回填成交 / 配置 / 出入金 / 期初设置）"
+            reasons.append("实盘账本已变化（回填成交 / 配置 / 出入金 / 期初设置）")
         elif not led_exists:
-            stale = True
-            reason = "实盘账本当前不可用"
-    out["stale"] = stale
-    out["stale_reason"] = reason
+            reasons.append("实盘账本当前不可用")
+    asof = str(data.get("asof") or "")
+    if latest and asof and asof < latest:
+        reasons.append("行情数据已更新至 %s，当前计划决策基准仍为 %s" % (latest, asof))
+    out["stale"] = bool(reasons)
+    out["stale_reason"] = "；".join(reasons)
+    out["data_stale"] = bool(latest and asof and asof < latest)
+    out["preview"] = bool(data.get("preview"))
     return out
+
+
+def _market_date():
+    """本地行情最新交易日（data/index.json 沪深 300 的最后一个交易日）。"""
+    try:
+        idx = _read_json(INDEX_PATH)
+        ds = sorted((idx.get("hs300") or {}).keys())
+        return ds[-1] if ds else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def next_trade_date():
