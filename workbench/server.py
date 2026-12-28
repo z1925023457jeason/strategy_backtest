@@ -195,8 +195,18 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("费率需在 0%~5% 之间")
         if top_n not in pipeline.VARIANT_LIST:
             raise ApiError("持股上限仅支持 %s" % pipeline.VARIANT_LIST)
+        # 单只上限：0~1（0 = 不限）；未传时沿用已保存值，默认 10%
+        cur = pipeline.effective_config()
+        raw_ms = b.get("max_single", cur.get("max_single", store.DEFAULT_MAX_SINGLE))
+        try:
+            max_single = float(raw_ms)
+        except (TypeError, ValueError):
+            raise ApiError("单只上限格式错误")
+        if not (0 <= max_single <= 1):
+            raise ApiError("单只上限需在 0%~100% 之间（0 = 不限）")
         cfg = store.set_config({"init_cash": init_cash, "fee_buy": fee_buy,
-                                "fee_sell": fee_sell, "top_n": top_n})
+                                "fee_sell": fee_sell, "top_n": top_n,
+                                "max_single": max_single})
         self._json({"config": cfg})
 
     def _fills_payload(self):

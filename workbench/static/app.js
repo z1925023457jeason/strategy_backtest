@@ -13,12 +13,13 @@ const REJ = {NO_FIN:'数据不足',EPS_NEG:'EPS 为负',PE_RANGE:'PE 超限',ROE
 const RSIDE = {rebalance_in:'新进买入',rebalance_out:'调出卖出',rebalance_trim:'超配削减',pending_sell:'顺延卖出'};
 const EXIT_TXT = {rebalance_out:'调出卖出',pending_sell:'顺延卖出',trim:'减仓','':''};
 
-const DEF_CFG = {init_cash: D.meta.init_cash, fee_buy: D.meta.fee_buy, fee_sell: D.meta.fee_sell, top_n: D.meta.default_N};
+const DEF_CFG = {init_cash: D.meta.init_cash, fee_buy: D.meta.fee_buy, fee_sell: D.meta.fee_sell, top_n: D.meta.default_N,
+  max_single: (D.meta.max_single!=null ? D.meta.max_single : 0.10)};
 const VARIANTS = D.meta.variant_list.slice();
 
 const DEFAULTS = {freq:'Q', dy_min:2.5, payout_min:0.30, payout_max:1.00, pe_max:25, roe_min:3, ded_share_min:0.80,
   ystz_min:5, g_cap:100, peg_min:0.20, peg_max:1.50, w_peg:0.40, w_dy:0.30, w_roe:0.30,
-  buffer:15, max_single:0.10, ind_cap:0.30, min_mcap:0, use_dy_filter:true, use_buffer:true, use_ind_cap:true};
+  buffer:15, ind_cap:0.30, min_mcap:0, use_dy_filter:true, use_buffer:true, use_ind_cap:true};
 
 const GROUPS = [
   {t:'分红与股息', items:[
@@ -44,7 +45,6 @@ const GROUPS = [
   ]},
   {t:'组合约束', items:[
     {k:'buffer', l:'缓冲排名', u:'名', step:1},
-    {k:'max_single', l:'单只上限', u:'%', scale:100, step:1},
     {k:'ind_cap', l:'行业上限', u:'%', scale:100, step:5},
     {k:'min_mcap', l:'流通市值下限 ≥', u:'亿', step:5},
   ]},
@@ -106,6 +106,7 @@ try{
   const c = JSON.parse(localStorage.getItem(CKEY) || 'null');
   if(c){
     const m = Object.assign({}, DEF_CFG, c);
+    if(!(m.max_single>=0 && m.max_single<=1)) m.max_single = DEF_CFG.max_single;
     if(VARIANTS.includes(m.top_n) && m.init_cash>0 && m.fee_buy>=0 && m.fee_sell>=0) state.cfg = m;
   }
 }catch(e){}
@@ -216,10 +217,11 @@ function tabScope(){
 }
 function renderMeta(){
   const c = state.cfg;
+  const msTxt = c.max_single>0 ? Math.round(c.max_single*10000)/100+'%' : '不限';
   document.getElementById('meta').innerHTML = [scopeTag(tabScope())].concat([
     '行情截至 '+D.meta.data_as_of+' 收盘', '财报 '+D.meta.report_as_of,
     '初始资金 '+wan(c.init_cash), '费率 '+pct2(c.fee_buy)+' / '+pct2(c.fee_sell),
-    '持股上限 '+c.top_n+' 只', '规则 '+state.activeVer,
+    '持股上限 '+c.top_n+' 只', '单只上限 '+msTxt, '规则 '+state.activeVer,
   ].map(t=>`<span class="chip">${t}</span>`)).join('');
 }
 
@@ -256,6 +258,7 @@ function fillCfgForm(){
   document.getElementById('c_init').value = +(state.cfg.init_cash/10000).toFixed(4);
   document.getElementById('c_fb').value = +(state.cfg.fee_buy*100).toFixed(4);
   document.getElementById('c_fs').value = +(state.cfg.fee_sell*100).toFixed(4);
+  document.getElementById('c_ms').value = Math.round(state.cfg.max_single*10000)/100;
   const sel = document.getElementById('c_n');
   sel.innerHTML = VARIANTS.map(n=>{
     const st = statsOf(Object.assign({}, DEF_CFG, {top_n:n}));
@@ -318,14 +321,18 @@ function renderCfgOut(){
   }).join('')}</tbody>`;
 
   const c = state.cfg, notes = [];
-  notes.push(`当前配置：初始资金 <b>${wan(c.init_cash)}</b> · 持股上限 <b>${c.top_n} 只</b> · 买入费率 <b>${pct2(c.fee_buy)}</b> / 卖出费率 <b>${pct2(c.fee_sell)}</b>，期末总资产 <b>¥${num(cur.finalNav,0)}</b>（较默认 ${fmtDelta(cur.finalNav-def.finalNav,'money')}），累计交易成本 ¥${num(cur.fees,0)}。`);
-  if(c.top_n < 10 && DEFAULTS.max_single*100 > 100/c.top_n){
-    notes.push(`注意：单只上限 10% 是规则硬约束，持股上限 ${c.top_n} 只时单只最多 10%，组合最多投入 ${c.top_n*10}% 仓位，其余只能留现金（该变体日均现金占比 ${(cur.cashRatio*100).toFixed(0)}%）。想满仓需同时放宽「规则 → 单只上限」。`);
+  const ms = c.max_single, msPct = Math.round(ms*10000)/100, msTxt = ms>0 ? msPct+'%' : '不限';
+  notes.push(`当前配置：初始资金 <b>${wan(c.init_cash)}</b> · 持股上限 <b>${c.top_n} 只</b> · 单只上限 <b>${msTxt}</b> · 买入费率 <b>${pct2(c.fee_buy)}</b> / 卖出费率 <b>${pct2(c.fee_sell)}</b>，期末总资产 <b>¥${num(cur.finalNav,0)}</b>（较默认 ${fmtDelta(cur.finalNav-def.finalNav,'money')}），累计交易成本 ¥${num(cur.fees,0)}。`);
+  if(ms>0 && c.top_n*ms < 1 - 1e-9){
+    notes.push(`注意：单只上限 ${msTxt} 是硬约束，持股上限 ${c.top_n} 只时单只最多 ${msTxt}，组合最多投入 ${Math.round(c.top_n*msPct)}% 仓位，其余只能留现金（该变体日均现金占比 ${(cur.cashRatio*100).toFixed(0)}%）。想提高仓位可在本页放宽「单只上限」（仅作用于下期计划的建仓目标，历史回测 / 模拟盘仍按 10% 预生成）。`);
+  }
+  if(Math.abs(ms - DEF_CFG.max_single) > 1e-9){
+    notes.push(`单只上限已设为 ${msTxt}：作用于「下期计划」的单只目标金额与资金校验，重跑选股后生效；历史回测 / 模拟盘变体按 10% 上限预生成，不随此参数重算。`);
   }
   if(c.init_cash !== D.meta.init_cash || c.fee_buy !== D.meta.fee_buy || c.fee_sell !== D.meta.fee_sell){
     notes.push('初始资金与费率为账本重放口径：股数不变，金额与净值按比例缩放，忽略 100 股整手取整（误差不超过 1 手）；费率变化只影响现金与净值，不改变买卖名单。');
   }
-  if(c.top_n === DEF_CFG.top_n && c.init_cash === DEF_CFG.init_cash && c.fee_buy === DEF_CFG.fee_buy && c.fee_sell === DEF_CFG.fee_sell){
+  if(c.top_n === DEF_CFG.top_n && c.init_cash === DEF_CFG.init_cash && c.fee_buy === DEF_CFG.fee_buy && c.fee_sell === DEF_CFG.fee_sell && Math.abs(ms - DEF_CFG.max_single) < 1e-9){
     notes.push('当前即默认配置，与回测基线（v3）完全一致。');
   }
   document.getElementById('cfgHint').innerHTML = notes.join('<br>');
@@ -341,9 +348,12 @@ function onCfgInput(){
   const fb = Number(document.getElementById('c_fb').value);
   const fs = Number(document.getElementById('c_fs').value);
   const n = Number(document.getElementById('c_n').value);
-  if(!(initW>0) || !(fb>=0) || !(fs>=0) || !VARIANTS.includes(n)) return;
+  const msEl = document.getElementById('c_ms');
+  if(!msEl || msEl.value === '') return;
+  const ms = Number(msEl.value);
+  if(!(initW>0) || !(fb>=0) || !(fs>=0) || !VARIANTS.includes(n) || !(ms>=0 && ms<=100)) return;
   const oldN = state.cfg.top_n;
-  state.cfg = {init_cash: Math.round(initW*10000), fee_buy: fb/100, fee_sell: fs/100, top_n: n};
+  state.cfg = {init_cash: Math.round(initW*10000), fee_buy: fb/100, fee_sell: fs/100, top_n: n, max_single: ms/100};
   saveCfg();
   if(n !== oldN && state.activeVer === 'v3'){
     const b = document.getElementById('p_buffer');
@@ -1660,7 +1670,7 @@ function renderNextView(d){
         ? `持仓来源 实盘账本（空仓待启动，${q.source_start||'—'} 起）`
         : `持仓来源 实盘账本（${q.source_start||'—'} 起，截至 ${q.source_end}）`)
     : `持仓来源 回测账本（截至 ${q.source_end||'—'}）`;
-  meta.textContent = `调仓日 ${q.trade_date} · 决策基准 ${q.asof} · 报告期 ${q.rd} · ${q.preview?'预演（数据尚未到调仓前一日）':'正式'} · ${srcNote} · 规则 N=${q.rule.N} / 缓冲 ${q.rule.buffer} · 生成于 ${d.updated_at||'—'}`;
+  meta.textContent = `调仓日 ${q.trade_date} · 决策基准 ${q.asof} · 报告期 ${q.rd} · ${q.preview?'预演（数据尚未到调仓前一日）':'正式'} · ${srcNote} · 规则 N=${q.rule.N} / 缓冲 ${q.rule.buffer} / 单只上限 ${(q.rule.max_single!=null ? (q.rule.max_single>0 ? Math.round(q.rule.max_single*10000)/100+'%' : '不限') : '—')} · 生成于 ${d.updated_at||'—'}`;
   // 计划落后于当前口径 / 账本的提示
   if(q.source !== preferred){
     warn.push(preferred==='ledger'
@@ -1670,6 +1680,12 @@ function renderNextView(d){
   if(d.stale) warn.push((d.stale_reason || '实盘账本已变化') + '，建议重新运行选股。');
   if(q.preview){
     warn.push(`当前为预演版：决策基准 ${q.asof}，正式版需在 ${d.final_asof||'调仓日前一交易日'} 收盘后重跑；重跑时请勾选「联网更新数据」，否则候选池行情可能仍停留在旧日期。`);
+  }
+  const qms = q.rule && q.rule.max_single!=null ? q.rule.max_single : 0.10;
+  const cms = state.cfg.max_single!=null ? state.cfg.max_single : 0.10;
+  if(Math.abs(qms - cms) > 1e-9){
+    const fmtMs = v=> v>0 ? Math.round(v*10000)/100+'%' : '不限';
+    warn.push(`当前计划的单只上限为 ${fmtMs(qms)}，与「配置」页当前值 ${fmtMs(cms)} 不一致，建议点「运行选股」按新配置重算。`);
   }
   ((q.fund && q.fund.warnings) || []).forEach(w=> warn.push('资金校验：' + w + '。'));
   if(warnEl){ warnEl.style.display = warn.length ? 'block' : 'none'; warnEl.textContent = warn.join('\n'); }
@@ -1805,7 +1821,8 @@ try{
   ]);
   const c = cR.config;
   if(c && c.init_cash>0 && c.fee_buy>=0 && c.fee_sell>=0 && VARIANTS.includes(c.top_n)){
-    state.cfg = {init_cash: c.init_cash, fee_buy: c.fee_buy, fee_sell: c.fee_sell, top_n: c.top_n};
+    const ms = (typeof c.max_single==='number' && c.max_single>=0 && c.max_single<=1) ? c.max_single : DEF_CFG.max_single;
+    state.cfg = {init_cash: c.init_cash, fee_buy: c.fee_buy, fee_sell: c.fee_sell, top_n: c.top_n, max_single: ms};
   }
   if(vR.versions && vR.versions.length){
     const by = {};
@@ -1837,7 +1854,7 @@ renderTrade();
 renderAccForm();
 renderHoldPeriods();
 renderHold();
-['c_init','c_fb','c_fs','c_n'].forEach(id=>{
+['c_init','c_fb','c_fs','c_n','c_ms'].forEach(id=>{
   const el = document.getElementById(id);
   el.addEventListener('input', onCfgInput);
   el.addEventListener('change', onCfgInput);

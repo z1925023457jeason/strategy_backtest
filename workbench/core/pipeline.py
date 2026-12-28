@@ -57,7 +57,8 @@ def load_bootstrap():
 def default_config():
     meta = load_bootstrap()["meta"]
     return {"init_cash": meta["init_cash"], "fee_buy": meta["fee_buy"],
-            "fee_sell": meta["fee_sell"], "top_n": meta["default_N"]}
+            "fee_sell": meta["fee_sell"], "top_n": meta["default_N"],
+            "max_single": float(meta.get("max_single", store.DEFAULT_MAX_SINGLE))}
 
 
 def effective_config():
@@ -155,12 +156,14 @@ def _snapshot_sig(L):
     if L.get("pending"):
         payload = {"pending": True, "start": L.get("start_date"),
                    "cash": round(float(L.get("base_cash") or 0), 2),
-                   "top_n": (L.get("config") or {}).get("top_n"), "pos": []}
+                   "top_n": (L.get("config") or {}).get("top_n"),
+                   "max_single": (L.get("config") or {}).get("max_single"), "pos": []}
     else:
         payload = {
             "end": L.get("end_date"),
             "cash": round(float(L.get("cash")[-1]) if L.get("cash") else 0.0, 2),
             "top_n": (L.get("config") or {}).get("top_n"),
+            "max_single": (L.get("config") or {}).get("max_single"),
             "pos": sorted([p["code"], int(p["shares"]), round(float(p.get("avg_cost") or 0), 4)]
                           for p in (L.get("positions") or [])),
         }
@@ -304,6 +307,7 @@ def get_ledger():
     flows = store.list_cash_flows()
     sig = json.dumps([
         cfg["init_cash"], cfg["fee_buy"], cfg["fee_sell"], cfg["top_n"],
+        cfg.get("max_single"),
         acct.get("mode"), acct.get("base_cash"), acct.get("start_date"),
         [(f["period"], f["plan_key"], f["code"], f["side"], f["price"], f["shares"], f["fee"], f["status"]) for f in fills],
         [(c["date"], c["amount"], c.get("kind")) for c in flows],
@@ -320,7 +324,8 @@ def get_ledger():
             data["live_dates"] = extra
             data["base_n"] = len(bs["nav_dates"]) - len(extra)
             data["config"] = {"init_cash": cfg["init_cash"], "fee_buy": cfg["fee_buy"],
-                              "fee_sell": cfg["fee_sell"], "top_n": cfg["top_n"]}
+                              "fee_sell": cfg["fee_sell"], "top_n": cfg["top_n"],
+                              "max_single": cfg.get("max_single")}
             data["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             nav_rows = []
             for d, t, c, m, n, nav in zip(data["dates"], data["total"], data["cash"], data["mv"],
@@ -404,6 +409,10 @@ def start_quarter_job(offline=True, date="", asof="", source="auto"):
         cmd += ["--date", date]
     if asof:
         cmd += ["--asof", asof]
+    # 单只上限以工作台配置为准（百分比，0 = 不限），显式传给 run_quarter.py
+    ms = effective_config().get("max_single")
+    if ms is not None:
+        cmd += ["--max-single", ("%g" % round(float(ms) * 100, 4))]
     if source in ("ledger", "backtest"):
         if source == "ledger":
             try:

@@ -33,7 +33,7 @@ CFG = {
     "pe_max": 25, "roe_min": 3, "ystz_min": 5, "ded_share_min": 0.8,
     "peg_min": 0.2, "peg_max": 1.5, "g_cap": 100,
     "payout_min": 0.3, "payout_max": 1.0, "dy_min": 2.5,
-    "ind_cap": 0.30, "max_single": 0.10,
+    "ind_cap": 0.30, "max_single": 0.10,   # 单只上限：默认 10%，可被实盘账本配置 / --max-single 覆盖
     "min_mcap": 0.0,          # 流通市值下限（亿元，0 = 关闭；数据来自 data/mktcap.json）
 }
 
@@ -330,9 +330,13 @@ def main():
                     help="实盘账本快照文件（默认 results/ledger_snapshot.json）")
     ap.add_argument("--min-mcap", type=float, default=None,
                     help="流通市值下限（亿元，覆盖规则里的 min_mcap；0 = 关闭）")
+    ap.add_argument("--max-single", type=float, default=None,
+                    help="单只上限（百分比，如 20 表示 20%%；0 = 不限；覆盖账本/默认配置）")
     args = ap.parse_args()
     if args.min_mcap is not None:
         CFG["min_mcap"] = max(0.0, args.min_mcap)
+    if args.max_single is not None and not (0 <= args.max_single <= 100):
+        ap.error("--max-single 需在 0~100 之间（百分比）")
     load_mktcap()
 
     today = datetime.date.today()
@@ -386,6 +390,15 @@ def main():
             if tn in (5, 8, 10, 15, 20):
                 CFG["N"] = tn
                 CFG["buffer"] = int(tn * 1.5)
+            # 单只上限：优先取工作台保存的账本配置
+            ms = lcfg.get("max_single")
+            if ms is not None:
+                try:
+                    ms = float(ms)
+                    if 0 <= ms <= 1:
+                        CFG["max_single"] = ms
+                except (TypeError, ValueError):
+                    pass
         else:
             print("⚠ 未找到可用的实盘账本快照（%s），回退到回测账本" % args.ledger)
             src = "backtest"
@@ -393,6 +406,10 @@ def main():
         pos, cash0, pos_date = load_positions()
         pos_names, pos_costs, led_prices = {}, {}, {}
         source, source_sig, source_start = "backtest", "", None
+
+    # 命令行显式指定单只上限时覆盖账本/默认配置（百分比 → 小数）
+    if args.max_single is not None:
+        CFG["max_single"] = args.max_single / 100.0
 
     if source == "ledger":
         if (led_meta or {}).get("pending") or not pos_date:
@@ -407,6 +424,9 @@ def main():
     else:
         print("持仓来源：回测账本（improved_trades.csv，截至 %s，%d 只，现金 %.0f）"
               % (pos_date, len(pos), cash0))
+
+    ms_txt = ("%g%%" % round(CFG["max_single"] * 100, 2)) if CFG.get("max_single") else "不限"
+    print("口径：持股上限 %d 只 | 单只上限 %s（默认 10%%，可由工作台配置或 --max-single 覆盖）" % (CFG["N"], ms_txt))
 
     print("\n[1/5] 更新财报与分红")
     if args.offline:
@@ -518,8 +538,8 @@ def main():
         if max_lot > 0 and w > 0:
             min_cap = max_lot / w
         if skips and min_cap > 0:
-            fund_warn.append("按单只上限 %.0f%% 计，覆盖全部入选股各 1 手至少需资金 ¥%.0f（约 ¥%.0f 万）" % (
-                (CFG["max_single"] or 0) * 100, min_cap, math.ceil(min_cap / 10000)))
+            fund_warn.append("按单只上限 %s 计，覆盖全部入选股各 1 手至少需资金 ¥%.0f（约 ¥%.0f 万）" % (
+                ms_txt, min_cap, math.ceil(min_cap / 10000)))
     if est_cash_ratio > 0.5:
         fund_warn.append("按此计划建仓后预计现金占比 %.1f%%（留现金 ¥%.0f），显著高于回测平均现金占比（约 34%%）" % (
             est_cash_ratio * 100, est_cash))

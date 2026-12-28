@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS app_config (
   fee_buy    REAL    NOT NULL,
   fee_sell   REAL    NOT NULL,
   top_n      INTEGER NOT NULL,
+  max_single REAL    NOT NULL DEFAULT 0.10,   -- 单只上限（0~1，0 = 不限）；作用于下期计划建仓目标
   updated_at TEXT    NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rule_version (
@@ -111,9 +112,16 @@ def _conn():
     return con
 
 
+DEFAULT_MAX_SINGLE = 0.10
+
+
 def init_db():
     with _LOCK, _conn() as con:
         con.executescript(SCHEMA)
+        # 旧库迁移：app_config 补 max_single 列（默认 10%）
+        cols = [r[1] for r in con.execute("PRAGMA table_info(app_config)").fetchall()]
+        if "max_single" not in cols:
+            con.execute("ALTER TABLE app_config ADD COLUMN max_single REAL NOT NULL DEFAULT 0.10")
 
 
 # ---------- 配置 ----------
@@ -122,19 +130,23 @@ def get_config():
         r = con.execute("SELECT * FROM app_config WHERE id = 1").fetchone()
     if not r:
         return None
+    ms = r["max_single"] if "max_single" in r.keys() and r["max_single"] is not None else DEFAULT_MAX_SINGLE
     return {"init_cash": r["init_cash"], "fee_buy": r["fee_buy"],
-            "fee_sell": r["fee_sell"], "top_n": r["top_n"], "updated_at": r["updated_at"]}
+            "fee_sell": r["fee_sell"], "top_n": r["top_n"],
+            "max_single": float(ms), "updated_at": r["updated_at"]}
 
 
 def set_config(cfg):
+    ms = cfg.get("max_single", DEFAULT_MAX_SINGLE)
+    ms = DEFAULT_MAX_SINGLE if ms is None else float(ms)
     with _LOCK, _conn() as con:
         con.execute(
-            "INSERT INTO app_config (id, init_cash, fee_buy, fee_sell, top_n, updated_at) "
-            "VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            "INSERT INTO app_config (id, init_cash, fee_buy, fee_sell, top_n, max_single, updated_at) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
             "init_cash=excluded.init_cash, fee_buy=excluded.fee_buy, fee_sell=excluded.fee_sell, "
-            "top_n=excluded.top_n, updated_at=excluded.updated_at",
+            "top_n=excluded.top_n, max_single=excluded.max_single, updated_at=excluded.updated_at",
             (float(cfg["init_cash"]), float(cfg["fee_buy"]), float(cfg["fee_sell"]),
-             int(cfg["top_n"]), now()))
+             int(cfg["top_n"]), ms, now()))
     return get_config()
 
 
