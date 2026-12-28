@@ -8,3 +8,28 @@ workbench/data/
 # Python 缓存
 __pycache__/
 *.pyc
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+.workbuddy/
