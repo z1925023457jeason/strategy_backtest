@@ -318,9 +318,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("start_date 不是合法日期")
                 periods = [p["d"] for p in pipeline.load_bootstrap()["periods"]]
                 if s not in periods:
-                    # 允许晚于回测最后一期的工作日：空仓待启动（等数据覆盖该期后转为正式账本）
-                    if not (periods and s > periods[-1] and dd.weekday() < 5):
-                        raise ApiError("start_date 需为回测期次之一，或晚于最后一期的工作日（空仓待启动）")
+                    # 允许晚于回测最后一期的交易日：空仓待启动（等数据覆盖该期后转为正式账本）
+                    if not (periods and s > periods[-1] and pipeline.is_trading_day(dd)):
+                        raise ApiError("start_date 需为回测期次之一，或晚于最后一期的交易日（空仓待启动）")
                 kw["start_date"] = s
         if not kw:
             raise ApiError("没有可更新的字段（mode / base_cash / start_date）")

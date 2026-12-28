@@ -27,6 +27,15 @@ lists = json.load(open(os.path.join(RES, "improved_lists.json"), encoding="utf-8
 periods_dates = sorted(lists)
 K = op.K
 
+# 流通市值（可选规则「流通市值下限」的试算数据；来自 data/mktcap.json，缺失则为 None）
+try:
+    _mkt_doc = json.load(open(os.path.join(DATA, "mktcap.json"), encoding="utf-8"))
+    MKT_CAP = _mkt_doc.get("data") or {}
+    MKT_AS_OF = _mkt_doc.get("updated")
+except Exception:
+    MKT_CAP = {}
+    MKT_AS_OF = None
+
 
 def name_of(code):
     fbc = op.FIN_BY_CODE.get(code)
@@ -165,7 +174,8 @@ for t in periods_dates:
             rk, sc = order.get(c, (None, None))
         recs.append([c, nid(name_of(c)), iid(raw["ind"]),
                      raw["pe"], raw["roe"], raw["ystz"], raw["g"], raw["dy"], raw["payout"], raw["deds"],
-                     raw["npneg"], raw["miss"], raw["reject"], pass3, rk, sc])
+                     raw["npneg"], raw["miss"], raw["reject"], pass3, rk, sc,
+                     (MKT_CAP.get(c) or {}).get("float_mcap")])
     if npass != row["n_qual"]:
         mismatch += 1
         print("MISMATCH", t, npass, row["n_qual"])
@@ -365,7 +375,7 @@ out = {
     "meta": {"data_as_of": nav_dates_ref[-1], "report_as_of": periods[-1]["rd"],
              "init_cash": 1000000, "fee_buy": FEE_B, "fee_sell": FEE_S,
              "default_N": 10, "variant_list": VARIANTS, "rule_version": "v3",
-             "n_days": len(nav_dates_ref)},
+             "n_days": len(nav_dates_ref), "mktcap_as_of": MKT_AS_OF},
     "names": NAMES, "inds": INDS,
     "periods": periods,
     "cands": cands,

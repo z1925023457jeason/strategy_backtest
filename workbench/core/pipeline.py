@@ -16,8 +16,17 @@ WB_DIR = os.path.abspath(os.path.join(HERE, ".."))
 SB_DIR = os.path.abspath(os.path.join(WB_DIR, ".."))          # strategy_backtest
 RES_DIR = os.path.join(SB_DIR, "results")
 KLINE_DIR = os.path.join(SB_DIR, "data", "kline")
+DATA_DIR = os.path.join(SB_DIR, "data")
+INDEX_PATH = os.path.join(DATA_DIR, "index.json")
+DATA_VER_PATH = os.path.join(WB_DIR, "data", ".data_ver")
 RUN_QUARTER = os.path.join(SB_DIR, "run_quarter.py")
 LEDGER_SNAPSHOT = os.path.join(RES_DIR, "ledger_snapshot.json")
+
+if SB_DIR not in sys.path:
+    sys.path.insert(0, SB_DIR)
+import trade_cal  # noqa: E402  交易日历（data/trade_cal.json）
+
+is_trading_day = trade_cal.is_trading_day
 
 # 持股上限可选值（与 13_proto_data.py 的 VARIANTS 一致）
 VARIANT_LIST = [5, 8, 10, 15, 20]
@@ -25,6 +34,7 @@ VARIANT_LIST = [5, 8, 10, 15, 20]
 _cache = {"mtime": None, "data": None}
 _ledger_cache = {"key": None, "data": None}
 _kline_cache = {}
+_kline_version = {"ver": None}
 _lock = threading.RLock()
 
 
@@ -189,6 +199,56 @@ def write_ledger_snapshot():
 
 
 # ---------- 实盘账本 ----------
+def data_version():
+    """数据版本标识：data/index.json mtime + data/.data_ver（run_daily 更新行情后写入）。
+    用于让长驻服务在每日更新后失效账本缓存并重读 K 线。"""
+    idx_mt = 0.0
+    try:
+        idx_mt = os.path.getmtime(INDEX_PATH)
+    except OSError:
+        pass
+    ver = "0"
+    try:
+        with open(DATA_VER_PATH, encoding="utf-8") as f:
+            ver = f.read().strip() or "0"
+    except OSError:
+        pass
+    return "%s|%s" % (idx_mt, ver)
+
+
+def bump_data_version():
+    """更新 data/.data_ver（由 run_daily 或手工刷新后调用）。"""
+    os.makedirs(os.path.dirname(DATA_VER_PATH), exist_ok=True)
+    with open(DATA_VER_PATH, "w", encoding="utf-8") as f:
+        f.write(time.strftime("%Y%m%d%H%M%S"))
+
+
+def live_extra_dates(bs=None):
+    """回测数据截止日之后的实盘交易日（来自 data/index.json 的指数交易日，升序）。"""
+    bs = bs or load_bootstrap()
+    base = bs.get("nav_dates") or []
+    if not base:
+        return []
+    last = base[-1]
+    try:
+        idx = _read_json(INDEX_PATH)
+        ds = sorted((idx.get("hs300") or {}).keys())
+    except Exception:  # noqa: BLE001
+        ds = []
+    return [d for d in ds if d > last]
+
+
+def ledger_bs():
+    """带实盘延伸交易日的 bootstrap 视图（复制 nav_dates，不改缓存）；返回 (bs_view, extra)。"""
+    bs = load_bootstrap()
+    extra = live_extra_dates(bs)
+    if not extra:
+        return bs, []
+    out = dict(bs)
+    out["nav_dates"] = list(bs["nav_dates"]) + extra
+    return out, extra
+
+
 def _close_loader():
     """返回 close_on(code, date)：读 data/kline/{code}.json（[open, close, high, low, vol]），取 <= date 的最近收盘价。"""
     def close_on(code, d):
@@ -212,7 +272,12 @@ def _close_loader():
 
 
 def get_ledger():
-    bs = load_bootstrap()
+    bs, extra = ledger_bs()
+    dv = data_version()
+    with _lock:
+        if _kline_version["ver"] != dv:
+            _kline_cache.clear()
+            _kline_version["ver"] = dv
     cfg = effective_config()
     acct = store.get_account()
     fills = store.list_fills()
@@ -221,15 +286,19 @@ def get_ledger():
         cfg["init_cash"], cfg["fee_buy"], cfg["fee_sell"], cfg["top_n"],
         acct.get("mode"), acct.get("base_cash"), acct.get("start_date"),
         [(f["period"], f["plan_key"], f["code"], f["side"], f["price"], f["shares"], f["fee"], f["status"]) for f in fills],
-        [(c["date"], c["amount"]) for c in flows],
+        [(c["date"], c["amount"], c.get("kind")) for c in flows],
+        dv, extra,
     ], ensure_ascii=False)
     with _lock:
         if _ledger_cache["key"] == sig and _ledger_cache["data"] is not None:
             data = _ledger_cache["data"]
         else:
-            data = ledger.compute(bs, cfg, acct, fills, flows, _close_loader())
+            data = ledger.compute(bs, cfg, acct, fills, flows, _close_loader(),
+                                  is_trade_day=is_trading_day)
             data["fills"] = fills
             data["cash_flows"] = flows
+            data["live_dates"] = extra
+            data["base_n"] = len(bs["nav_dates"]) - len(extra)
             data["config"] = {"init_cash": cfg["init_cash"], "fee_buy": cfg["fee_buy"],
                               "fee_sell": cfg["fee_sell"], "top_n": cfg["top_n"]}
             data["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")

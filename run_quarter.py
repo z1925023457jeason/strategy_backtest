@@ -34,40 +34,35 @@ CFG = {
     "peg_min": 0.2, "peg_max": 1.5, "g_cap": 100,
     "payout_min": 0.3, "payout_max": 1.0, "dy_min": 2.5,
     "ind_cap": 0.30, "max_single": 0.10,
+    "min_mcap": 0.0,          # 流通市值下限（亿元，0 = 关闭；数据来自 data/mktcap.json）
 }
+
+# 流通市值表：{code: {name, price, float_mcap, total_mcap}}，main() 里从 data/mktcap.json 加载
+MKT_CAP = {}
+
+
+def load_mktcap():
+    global MKT_CAP
+    p = os.path.join(DATA, "mktcap.json")
+    try:
+        MKT_CAP = (json.load(open(p, encoding="utf-8")).get("data") or {})
+    except Exception:
+        MKT_CAP = {}
+    return MKT_CAP
 
 
 # ---------------- 日期 ----------------
-FIXED_HOLIDAYS = set()
-for _y in range(2020, 2035):
-    for _m, _d in [(1, 1), (1, 2), (1, 3), (5, 1), (5, 2), (5, 3), (10, 1), (10, 2), (10, 3),
-                   (10, 4), (10, 5), (10, 6), (10, 7)]:
-        FIXED_HOLIDAYS.add(datetime.date(_y, _m, _d))
+# 交易日历统一走 trade_cal.py（data/trade_cal.json 上交所官方休市安排，2019+ 可查）
+import trade_cal
 
-
-def is_trading_day(d):
-    return d.weekday() < 5 and d not in FIXED_HOLIDAYS
-
-
-def prev_trading_day(d):
-    x = d - datetime.timedelta(days=1)
-    while not is_trading_day(x):
-        x -= datetime.timedelta(days=1)
-    return x
+is_trading_day = trade_cal.is_trading_day
+prev_trading_day = trade_cal.prev_trading_day
+next_trading_day = trade_cal.next_trading_day
 
 
 def next_quarter_date(today):
     """下一个季度调仓日：季度首月(1/4/7/10)的第一个交易日"""
-    for m in (1, 4, 7, 10):
-        if m > today.month:
-            d = datetime.date(today.year, m, 1)
-            while not is_trading_day(d):
-                d += datetime.timedelta(days=1)
-            return d
-    d = datetime.date(today.year + 1, 1, 1)
-    while not is_trading_day(d):
-        d += datetime.timedelta(days=1)
-    return d
+    return trade_cal.next_quarter_date(today)
 
 
 def avail_date(rd):
@@ -242,6 +237,8 @@ def build_pool(op, bt, rd, win, trade_date):
 
 def select(op, bt, pool_codes, rd, win, asof_s, held):
     cands = []
+    mcap_min = float(CFG.get("min_mcap") or 0)
+    n_mcap = 0
     for c in pool_codes:
         rec = (bt.K.get(c) or {}).get(asof_s)
         if not rec or rec[4] <= 0:
@@ -249,12 +246,19 @@ def select(op, bt, pool_codes, rd, win, asof_s, held):
         m = op.metrics(c, rd, rec[1], win, CFG)
         if not m:
             continue
+        if mcap_min > 0:
+            fm = (MKT_CAP.get(c) or {}).get("float_mcap")
+            # 缺失市值视为未知，不剔除（避免数据未覆盖时误杀）
+            if fm is not None and fm < mcap_min:
+                n_mcap += 1
+                continue
         row = bt.FIN_BY_CODE.get(c, {}).get(rd, {})
         m = dict(m); m["name"] = row.get("SECURITY_NAME_ABBR", "")
         m["price"] = rec[1]
+        m["mcap"] = (MKT_CAP.get(c) or {}).get("float_mcap")
         cands.append((c, m))
     if not cands:
-        return [], [], []
+        return [], [], [], n_mcap
     order = op.rank_codes(cands, CFG)
     rank = {c: i for i, (c, _) in enumerate(order)}
     N = CFG["N"]; buffer = CFG["buffer"]
@@ -271,7 +275,7 @@ def select(op, bt, pool_codes, rd, win, asof_s, held):
         if max_per and ind_count[m["ind"]] >= max_per:
             continue
         chosen.append(c); ind_count[m["ind"]] += 1
-    return order, chosen, rank
+    return order, chosen, rank, n_mcap
 
 
 def load_positions():
@@ -324,7 +328,12 @@ def main():
                     help="持仓来源：ledger 实盘账本 / backtest 回测账本 / auto 有实盘账本时用实盘")
     ap.add_argument("--ledger", default=os.path.join(RES, "ledger_snapshot.json"),
                     help="实盘账本快照文件（默认 results/ledger_snapshot.json）")
+    ap.add_argument("--min-mcap", type=float, default=None,
+                    help="流通市值下限（亿元，覆盖规则里的 min_mcap；0 = 关闭）")
     args = ap.parse_args()
+    if args.min_mcap is not None:
+        CFG["min_mcap"] = max(0.0, args.min_mcap)
+    load_mktcap()
 
     today = datetime.date.today()
     if args.date:
@@ -441,8 +450,9 @@ def main():
 
     print("\n[4/5] 选股")
     held = set(pos)
-    order, chosen, rank = select(op, bt, pool_codes, rd, win, asof_s, held)
-    print("  通过硬条件 %d 只 | 目标名单 %d 只" % (len(order), len(chosen)))
+    order, chosen, rank, n_mcap = select(op, bt, pool_codes, rd, win, asof_s, held)
+    mcap_txt = (" | 流通市值下限 %.0f 亿剔除 %d 只" % (CFG["min_mcap"], n_mcap)) if CFG.get("min_mcap") else ""
+    print("  通过硬条件 %d 只 | 目标名单 %d 只%s" % (len(order), len(chosen), mcap_txt))
     for i, (c, m) in enumerate(order, 1):
         print("  %s%2d %s %-6s %-8s PE %5.2f PEG %5.2f 股息率 %5.2f%% 扣非ROE %5.1f%% 得分 %.3f"
               % ("*" if c in chosen else " ", i, c, m.get("name", ""), m.get("ind", ""),
@@ -493,6 +503,7 @@ def main():
         "picks": [{"rank": i + 1, "code": c, "name": m.get("name", ""), "ind": m.get("ind", ""),
                    "pe": m["pe"], "peg": m["peg"], "dy": m["dy"], "roe": m["roe"],
                    "ystz": m["ystz"], "g": m["g"], "score": m["score"],
+                   "mcap": m.get("mcap"),
                    "in_chosen": c in chosen} for i, (c, m) in enumerate(order)],
         "positions": [{"code": c, "name": pos_names.get(c, ""), "shares": sh,
                        "price": px.get(c), "avg_cost": pos_costs.get(c),

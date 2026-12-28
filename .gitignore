@@ -1,2 +1,10 @@
 # 运行时生成的实盘账本快照（由工作台按当前账本实时写出）
 results/ledger_snapshot.json
+# 每日更新日志与运行时临时文件
+results/daily.log
+*.tmp
+# 工作台运行时数据库 / 数据版本标记
+workbench/data/
+# Python 缓存
+__pycache__/
+*.pyc

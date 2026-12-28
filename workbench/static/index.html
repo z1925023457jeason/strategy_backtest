@@ -77,7 +77,7 @@
       <span class="small muted">改完参数先试算，再决定是否保存</span>
     </div>
     <div class="simout" id="simOut"></div>
-    <div class="hint" style="margin-top:10px">试算只重算所选期次的选股（阈值 / 权重 / 缓冲 / 行业上限 / 开关），使用当期已有的候选池，<b>持股上限取「配置」页当前值</b>；改分红池口径（支付率区间影响池成员）、调仓频率、单只上限、费率需要重跑回测，不参与试算。历史期次固定按 v3 生成，保存新版本只作用于之后的新期次。</div>
+    <div class="hint" style="margin-top:10px">试算只重算所选期次的选股（阈值 / 权重 / 缓冲 / 行业上限 / 开关 / 流通市值下限），使用当期已有的候选池，<b>持股上限取「配置」页当前值</b>；流通市值下限按 <code>data/mktcap.json</code> 的最新流通市值近似过滤，仅用于试算与下期选股，不改变回测基准。改分红池口径（支付率区间影响池成员）、调仓频率、单只上限、费率需要重跑回测，不参与试算。历史期次固定按 v3 生成，保存新版本只作用于之后的新期次。</div>
   </section>
 
   <!-- 选股 -->
@@ -132,6 +132,21 @@
       <table id="tradeTable"></table>
     </div>
     <div class="hint" id="tradeHint" style="margin-top:10px"></div>
+    <div id="liveTools" style="margin-top:14px">
+      <div class="grid2">
+        <div class="card" style="padding:0;overflow:auto">
+          <div class="panelHead">手工补录成交 <span class="small muted" style="font-weight:400">不依赖计划：回测期后的实盘期次 / 加仓 / 漏单，写入 trade_fill</span></div>
+          <div class="fillform" id="manualFillForm"></div>
+          <table id="manualFillTable"></table>
+        </div>
+        <div class="card" style="padding:0;overflow:auto">
+          <div class="panelHead">出入金 / 分红 / 费用 <span class="small muted" style="font-weight:400">正入负出；出入金折份额（净值不变），分红与费用直接计入净值</span></div>
+          <div class="fillform" id="cashflowForm"></div>
+          <table id="cashflowTable"></table>
+        </div>
+      </div>
+      <div class="hint" style="margin-top:8px">说明：手工补录成交按「当前期次」的日期入账，卖出超过持仓的部分会被忽略并记入 warnings；现金分红请用「分红」类型录入（正数），它只增加现金与净值、不会折算份额；「费用」填负数。</div>
+    </div>
   </section>
 
   <!-- 持仓 -->
@@ -252,7 +267,7 @@
   </section>
 
   <footer class="foot">
-    口径说明：<b>回测基准</b>为 v3 默认配置（100 万、10 只、买 0.10% / 卖 0.15%）的完整回测；<b>模拟盘</b>为当前配置下的回测撮合（改资金 / 费率走账本重放，改持股上限切换完整重跑变体）；<b>实盘账本</b>以计划成交为骨架、叠加人工回填（成交价 / 股数 / 未成交 / 费用）与出入金，按收盘价逐日估值，未回填期次按计划价假设成交。下期计划为计划口径，尚未成交；持仓来源默认取<b>实盘账本</b>（可用交易页「实盘账本设置」指定起始期与期初资金），实盘账本未建立时回退到回测账本。
+    口径说明：<b>回测基准</b>为 v3 默认配置（100 万、10 只、买 0.10% / 卖 0.15%）的完整回测；<b>模拟盘</b>为当前配置下的回测撮合（改资金 / 费率走账本重放，改持股上限切换完整重跑变体）；<b>实盘账本</b>以计划成交为骨架、叠加人工回填（成交价 / 股数 / 未成交 / 费用）与出入金，按收盘价逐日估值，未回填期次按计划价假设成交；回测数据截止日之后按 <code>data/index.json</code> 与每日增量行情延续，逐日重放手工补录成交。现金分红 / 费用只计入净值不折份额；出入金按当日净值折份额。下期计划为计划口径，尚未成交；持仓来源默认取<b>实盘账本</b>（可用交易页「实盘账本设置」指定起始期与期初资金），实盘账本未建立时回退到回测账本。每日 15:35 由 <code>run_daily.py</code> 增量更新行情 / 市值并刷新账本（Windows 计划任务）。
   </footer>
 </div>
 <script src="/static/app.js"></script>

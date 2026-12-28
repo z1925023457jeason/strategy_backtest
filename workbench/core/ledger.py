@@ -9,9 +9,12 @@
   待数据覆盖该期后自动转为正式账本；
 - 起始期及之后各期：计划成交默认按计划价全部成交，人工回填的成交按实际价格 / 股数 / 状态 / 费用覆盖；
   未回填的期次按计划价假设成交（回填差异才会体现在实盘曲线上）；
+- 回测期之后（如 2027 年起的实盘期）：计划成交为空，逐日按人工成交（trade_fill，plan_key 为空）与收盘价重放；
+  若起始日落在回测期之后，不承接模拟盘持仓，期初全现金起步；
 - 卖出超过持仓的部分忽略并记入 warnings；未成交（unfilled）不计现金与持仓；
-- 现金分红不建模，如需计入请用 cash_flow（kind=dividend）；
-- 出入金按当日净值折算份额（units），净值 = 总资产 / 份额。
+- 现金分红不建模（个股除息不自动入账），如需计入请用 cash_flow：kind=dividend 只增加现金与净值、不折份额；
+  kind=fee 同理（amount 为负）；kind=deposit/withdraw/adjust 视为出入金，按当日净值折算份额（units），
+  净值 = 总资产 / 份额。
 """
 import bisect
 import datetime
@@ -105,10 +108,20 @@ def _pending(base_cash, cfg, fee_buy, fee_sell, mode, start_date, nav_dates, war
     }
 
 
-def compute(bs, cfg, account, fills, flows, close_on):
-    """返回实盘账本字典；close_on(code, date) -> 前复权收盘价或 None。"""
+def compute(bs, cfg, account, fills, flows, close_on, is_trade_day=None):
+    """返回实盘账本字典；close_on(code, date) -> 前复权收盘价或 None。
+    is_trade_day(date_or_str) -> bool，缺省按周一至周五近似。"""
     periods = bs["periods"]
     nav_dates = bs["nav_dates"]
+    idx_of = {d: i for i, d in enumerate(nav_dates)}
+
+    def _is_td(x):
+        if is_trade_day:
+            return bool(is_trade_day(x))
+        if not isinstance(x, datetime.date):
+            x = datetime.date.fromisoformat(str(x))
+        return x.weekday() < 5
+
     top_n = str(cfg["top_n"])
     variant = bs["variants"][top_n]
     base_cash = float(account.get("base_cash") or cfg["init_cash"])
@@ -126,26 +139,26 @@ def compute(bs, cfg, account, fills, flows, close_on):
     start_period = None
     pending_date = None
     if explicit:
-        if explicit in period_dates:
+        if explicit in idx_of:
+            # 交易日（回测期次或回测期之后的实盘交易日）即可作为起始日
             start_period = explicit
+        elif explicit in period_dates:
+            start_period = explicit
+        elif last_period and explicit > last_period and _is_td(explicit):
+            # 尚未有行情覆盖的下期调仓日：空仓待启动
+            pending_date = explicit
         elif last_period and explicit > last_period:
-            try:
-                dd = datetime.date.fromisoformat(explicit)
-            except ValueError:
-                dd = None
-            if dd is not None and dd.weekday() < 5:
-                pending_date = explicit
-            else:
-                warnings.append("账本起始期 %s 不是交易日，已忽略" % explicit)
+            warnings.append("账本起始期 %s 不是交易日，已忽略" % explicit)
         else:
             warnings.append("账本起始期 %s 不在回测期次内，已忽略" % explicit)
+    if start_period is None and pending_date:
+        # 显式指定的待启动起始日优先于历史回填：账本未开始前不因已有回填记录转为正式账本
+        return _pending(base_cash, cfg, fee_buy, fee_sell, mode, pending_date, nav_dates, warnings)
     if start_period is None:
-        cand = [d for d in manual if d in period_dates]
+        cand = [d for d in manual if d in idx_of]
         if cand:
             start_period = min(cand)
     if start_period is None:
-        if pending_date:
-            return _pending(base_cash, cfg, fee_buy, fee_sell, mode, pending_date, nav_dates, warnings)
         return {
             "exists": False, "pending": False, "mode": mode, "start_date": None, "base_cash": base_cash,
             "top_n": int(cfg["top_n"]), "fee_buy": fee_buy, "fee_sell": fee_sell,
@@ -157,10 +170,9 @@ def compute(bs, cfg, account, fills, flows, close_on):
             "seeded_from": None, "seed_value": 0.0,
         }
 
-    idx_of = {d: i for i, d in enumerate(nav_dates)}
     if start_period not in idx_of:
         warnings.append("账本起始期 %s 不是交易日，已忽略" % start_period)
-        return compute(bs, cfg, dict(account, start_date=None), fills, flows, close_on)
+        return compute(bs, cfg, dict(account, start_date=None), fills, flows, close_on, is_trade_day)
     start_idx = idx_of[start_period]
     period_by_d = {p["d"]: p for p in periods}
 
@@ -195,12 +207,13 @@ def compute(bs, cfg, account, fills, flows, close_on):
                 nm = h[1]
                 name_map[h[0]] = names[nm] if isinstance(nm, int) and 0 <= nm < len(names) else str(nm)
 
-    # 期初状态：继承模拟盘上一期持仓（按资金等比缩放），剩余为现金；首期则全现金
+    # 期初状态：起始日为回测期次之一且非首期时，继承模拟盘上一期持仓（按资金等比缩放），剩余为现金；
+    # 首期或起始日在回测期之后（如 2027-01-04 起的实盘期）则全现金起步
     k_scale = base_cash / float(bs["meta"]["init_cash"])
-    pi = next(j for j, p in enumerate(periods) if p["d"] == start_period)
+    pi = next((j for j, p in enumerate(periods) if p["d"] == start_period), None)
     seeded_from = None
     seed_val = 0.0
-    if pi > 0:
+    if pi is not None and pi > 0:
         seeded_from = periods[pi - 1]["d"]
         prev_day = nav_dates[start_idx - 1] if start_idx > 0 else start_period
         for h in (variant["holdings"].get(seeded_from) or []):
@@ -232,19 +245,27 @@ def compute(bs, cfg, account, fills, flows, close_on):
         d = nav_dates[i]
         nav_prev = nav_aligned[i - 1] if i > start_idx and nav_aligned[i - 1] else 1.0
 
-        # 1) 出入金（按前一日净值折份额）
+        # 1) 现金流：出入金按前一日净值折份额；分红 / 费用只影响现金与净值，不折份额
         for c in flows_by_d.get(d, []):
             amt = float(c["amount"])
+            kind = c.get("kind") or ("deposit" if amt > 0 else "withdraw")
+            if kind in ("dividend", "fee"):
+                cash += amt
+                if cash < -1e-6 and pos:
+                    warnings.append("%s %s %.2f 后现金为负（%.2f）"
+                                    % (d, "费用" if kind == "fee" else "分红", amt, cash))
+                continue
             if units + amt / nav_prev <= 0:
                 warnings.append("%s 出金 %.2f 超过账户资产，已忽略" % (d, amt))
                 continue
             units += amt / nav_prev
             cash += amt
 
-        # 2) 调仓日成交
-        if d in period_by_d:
+        # 2) 调仓日成交（计划成交 + 回填）；非调仓日只应用手工补录成交（回测期之后的实盘期）
+        mlist = manual.get(d, [])
+        traded_today = d in period_by_d or bool(mlist)
+        if traded_today:
             plan = variant["trades"].get(d) or []
-            mlist = manual.get(d, [])
             plan_keys = {}
             for j, t in enumerate(plan):
                 plan_keys["%s_%s_%d" % (t[0], t[2], j)] = j
@@ -298,7 +319,8 @@ def compute(bs, cfg, account, fills, flows, close_on):
                                 "fee": round(fee, 2), "status": f["status"], "source": "fill",
                                 "reason": "manual", "trade_time": f.get("trade_time") or d})
                 cash = _apply(pos, f["side"], f["code"], nm, s, p, fee, d, cash, warnings)
-            trades_by_period[d] = applied
+            if d in period_by_d or applied:
+                trades_by_period[d] = applied
             applied_all.extend(applied)
 
         # 3) 收盘估值
@@ -317,7 +339,7 @@ def compute(bs, cfg, account, fills, flows, close_on):
         cash_aligned[i] = cash
         npos_aligned[i] = len(pos)
 
-        if d in period_by_d:
+        if d in period_by_d or d in trades_by_period:
             snap = []
             for code, p in pos.items():
                 px = px_of.get(code, p["avg_cost"])

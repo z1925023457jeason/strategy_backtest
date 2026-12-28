@@ -116,3 +116,12 @@ code{font-family:ui-monospace,Consolas,Menlo,monospace;font-size:11.5px;backgrou
 .fillSt{font-family:inherit;font-size:11.5px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text)}
 tr.unfilled td{color:var(--faint)}
 tr.unfilled td:first-child{opacity:.75}
+.panelHead{padding:11px 14px 7px;font-weight:600;font-size:12.5px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.fillform{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 12px 10px;border-bottom:1px solid var(--line2)}
+.fillform input[type=number]{width:76px}
+.fillform input[type=text]{width:96px}
+.fillform input.cf-note{width:108px}
+.fillform input[type=date]{font-family:inherit;font-size:12px;border:1px solid var(--line);border-radius:7px;padding:4px 6px;color:var(--text);background:var(--card)}
+.fillSh{width:72px !important}
+.miniDel{border:0;background:none;color:var(--faint);cursor:pointer;font-size:14px;line-height:1;padding:2px 7px;border-radius:5px}
+.miniDel:hover{background:var(--err-bg);color:var(--err)}

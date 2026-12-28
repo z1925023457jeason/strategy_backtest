@@ -9,7 +9,7 @@ try{
   return;
 }
 const NAMES = D.names, INDS = D.inds;
-const REJ = {NO_FIN:'数据不足',EPS_NEG:'EPS 为负',PE_RANGE:'PE 超限',ROE_LOW:'扣非ROE过低',YSTZ_LOW:'营收增速不足',NP_NEG:'归母净利同比≤0',DEDS_LOW:'扣非占比不足',G_NEG:'扣非增速≤0',PEG_RANGE:'PEG 超限',PAYOUT_RANGE:'支付率超限',DY_LOW:'股息率不足'};
+const REJ = {NO_FIN:'数据不足',EPS_NEG:'EPS 为负',PE_RANGE:'PE 超限',ROE_LOW:'扣非ROE过低',YSTZ_LOW:'营收增速不足',NP_NEG:'归母净利同比≤0',DEDS_LOW:'扣非占比不足',G_NEG:'扣非增速≤0',PEG_RANGE:'PEG 超限',PAYOUT_RANGE:'支付率超限',DY_LOW:'股息率不足',MCAP_LOW:'流通市值不足'};
 const RSIDE = {rebalance_in:'新进买入',rebalance_out:'调出卖出',rebalance_trim:'超配削减',pending_sell:'顺延卖出'};
 const EXIT_TXT = {rebalance_out:'调出卖出',pending_sell:'顺延卖出',trim:'减仓','':''};
 
@@ -18,7 +18,7 @@ const VARIANTS = D.meta.variant_list.slice();
 
 const DEFAULTS = {freq:'Q', dy_min:2.5, payout_min:0.30, payout_max:1.00, pe_max:25, roe_min:3, ded_share_min:0.80,
   ystz_min:5, g_cap:100, peg_min:0.20, peg_max:1.50, w_peg:0.40, w_dy:0.30, w_roe:0.30,
-  buffer:15, max_single:0.10, ind_cap:0.30, use_dy_filter:true, use_buffer:true, use_ind_cap:true};
+  buffer:15, max_single:0.10, ind_cap:0.30, min_mcap:0, use_dy_filter:true, use_buffer:true, use_ind_cap:true};
 
 const GROUPS = [
   {t:'分红与股息', items:[
@@ -46,6 +46,7 @@ const GROUPS = [
     {k:'buffer', l:'缓冲排名', u:'名', step:1},
     {k:'max_single', l:'单只上限', u:'%', scale:100, step:1},
     {k:'ind_cap', l:'行业上限', u:'%', scale:100, step:5},
+    {k:'min_mcap', l:'流通市值下限 ≥', u:'亿', step:5},
   ]},
   {t:'条款开关', items:[
     {k:'use_dy_filter', l:'股息率过滤', type:'bool'},
@@ -54,7 +55,7 @@ const GROUPS = [
   ]},
 ];
 
-const C = {code:0,name:1,ind:2,pe:3,roe:4,ystz:5,g:6,dy:7,payout:8,deds:9,npneg:10,miss:11,rej:12,pass:13,rank:14,score:15};
+const C = {code:0,name:1,ind:2,pe:3,roe:4,ystz:5,g:6,dy:7,payout:8,deds:9,npneg:10,miss:11,rej:12,pass:13,rank:14,score:15,mcap:16};
 const T = {code:0,name:1,side:2,price:3,shares:4,amount:5,reason:6};
 const H = {code:0,name:1,shares:2,avg:3,px:4,mv:5,pnl:6,w:7,date:8,open:9,pxEnd:10,ret:11,contrib:12,exit:13,exitDate:14,exitPx:15,pxStart:16};
 
@@ -65,6 +66,17 @@ const r2 = v=> Math.round(v*100)/100, r3 = v=> Math.round(v*1000)/1000, r4 = v=>
 const esc = s=> String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const qOf = d=>{const m=+d.slice(5,7); return d.slice(0,4)+'Q'+(Math.floor((m-1)/3)+1);};
 const wan = v=> Math.abs(v)>=10000 ? (Math.round(v/1000)/10)+' 万' : Math.round(v)+' 元';
+const padTo = (arr, n)=> arr.length >= n ? arr.slice(0, n) : arr.concat(new Array(n - arr.length).fill(null));
+function todayStr(){
+  const d = new Date(), p = n=> String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+}
+/* 实盘交易日轴：回测 nav_dates + 账本延伸日期（来自 data/index.json） */
+function liveDatesX(){
+  const L = state.ledger;
+  const extra = (L && L.live_dates && L.live_dates.length) ? L.live_dates : [];
+  return extra.length ? D.nav_dates.concat(extra) : D.nav_dates;
+}
 
 /* ---------- 口径徽标：回测 / 模拟盘 / 实盘 / 计划 ---------- */
 const SCOPE_LABEL = {bt:'回测', paper:'模拟盘', live:'实盘', plan:'计划'};
@@ -85,6 +97,7 @@ const state = {
   simPeriod: LATEST,
   nextSource: 'ledger', nextSourceTouched: false, nextTradeDate: '',
   versions: [], activeVer: 'v3',
+  cashFlows: [],
 };
 const VKEY = 'sc_proto_versions_v1', CKEY = 'sc_proto_cfg_v1', PKEY = 'sc_proto_perpage_v1';
 try{ const p = Math.floor(Number(localStorage.getItem(PKEY))); if(p>=1) state.perPage = p; }catch(e){}
@@ -229,7 +242,7 @@ function ledgerReady(){ return ledgerOk() || ledgerPending(); }
 function refreshLedger(){
   return api('/api/ledger').then(d=>{
     state.ledger = d;
-    if(state.tab==='trade') renderTradeLedger();
+    if(state.tab==='trade'){ renderTradePeriods(); renderTradeLedger(); }
     else if(state.tab==='hold'){ renderHoldPeriods(); renderHold(); }
     else if(state.tab==='period') renderPeriod();
     else if(state.tab==='ret') renderRet();
@@ -387,6 +400,7 @@ function evalRec(rec, cfg){
   if(payout==null) return 'NO_FIN';
   if(!(payout>=cfg.payout_min && payout<=cfg.payout_max)) return 'PAYOUT_RANGE';
   if(cfg.use_dy_filter && dy<cfg.dy_min) return 'DY_LOW';
+  if(cfg.min_mcap>0 && rec[C.mcap]!=null && rec[C.mcap] < cfg.min_mcap) return 'MCAP_LOW';
   return '';
 }
 function percentile(vals, higher){
@@ -636,18 +650,29 @@ document.getElementById('pickPeriod').addEventListener('change', e=>{ state.pick
 document.getElementById('btnClearDiag').addEventListener('click', ()=>{ state.pickFilter='all'; state.pickReason=''; state.pickLimit=80; renderPick(); });
 
 /* ---------- 交易页 ---------- */
+function isBasePeriod(d){ return D.periods.some(p=> p.d===d); }
+function livePeriodExtra(){
+  const L = state.ledger;
+  const extra = (L && L.live_dates) ? L.live_dates.slice() : [];
+  const keys = Object.keys(state.extraFills||{}).filter(d=> !isBasePeriod(d));
+  return Array.from(new Set(extra.concat(keys))).sort().reverse();
+}
 function renderTradePeriods(){
   const sel = document.getElementById('tradePeriod');
   const v = curV();
-  const desc = D.periods.slice().reverse();
-  const opts = desc.filter(p=> (v.trades[p.d]||[]).length).map(p=>{
+  const all = [];
+  D.periods.slice().reverse().forEach(p=>{
     const n = (v.trades[p.d]||[]).length;
-    return `<option value="${p.d}">${p.d}（${qOf(p.d)}）· ${n} 笔</option>`;
-  }).join('');
-  sel.innerHTML = opts;
-  if(!D.periods.some(p=>p.d===state.tradePeriod && (v.trades[p.d]||[]).length)){
-    const first = desc.find(p=> (v.trades[p.d]||[]).length);
-    state.tradePeriod = first ? first.d : D.periods[D.periods.length-1].d;
+    if(n) all.push({d:p.d, html:`<option value="${p.d}">${p.d}（${qOf(p.d)}）· ${n} 笔</option>`});
+  });
+  livePeriodExtra().forEach(d=>{
+    const cnt = (state.extraFills[d]||[]).length;
+    all.push({d, html:`<option value="${d}">${d}（${qOf(d)}）· 实盘期${cnt?' · '+cnt+' 笔补录':''}</option>`});
+  });
+  all.sort((a,b)=> a.d < b.d ? 1 : (a.d > b.d ? -1 : 0));
+  sel.innerHTML = all.map(x=>x.html).join('');
+  if(!all.some(x=> x.d===state.tradePeriod)){
+    state.tradePeriod = all.length ? all[0].d : D.periods[D.periods.length-1].d;
   }
   sel.value = state.tradePeriod;
 }
@@ -679,28 +704,30 @@ function tradeCardsHtml(st, paper){
   ].map(([k,v])=>`<div class="metric"><div class="k">${k}</div><div class="v" style="font-size:${String(v).length>9?'16px':'21px'}">${v}</div></div>`).join('');
 }
 let fillTimer = null;
+async function doSaveFills(period){
+  const arr = Object.values(state.fills[period]||{}).map(f=>({plan_key:f.key, code:f.code, side:f.side, price:f.price, shares:f.shares, status:f.status, fee:f.fee, trade_time:f.trade_time}))
+    .concat((state.extraFills[period]||[]).map(f=>({code:f.code, side:f.side, price:f.price, shares:f.shares, status:f.status, fee:f.fee, trade_time:f.trade_time||period, note:f.note})));
+  const d = await api('/api/fills', {method:'PUT', body: JSON.stringify({period, fills: arr})});
+  const ff = fillsFromList(d.fills);
+  state.fills = ff.byKey; state.extraFills = ff.extra;
+  await refreshLedger();
+  return d;
+}
 function saveFills(period){
   clearTimeout(fillTimer);
-  fillTimer = setTimeout(async ()=>{
-    try{
-      const arr = Object.values(state.fills[period]||{}).map(f=>({plan_key:f.key, code:f.code, side:f.side, price:f.price, shares:f.shares, status:f.status, fee:f.fee, trade_time:f.trade_time}))
-        .concat((state.extraFills[period]||[]).map(f=>({code:f.code, side:f.side, price:f.price, shares:f.shares, status:f.status, fee:f.fee, trade_time:f.trade_time, note:f.note})));
-      const d = await api('/api/fills', {method:'PUT', body: JSON.stringify({period, fills: arr})});
-      const ff = fillsFromList(d.fills);
-      state.fills = ff.byKey; state.extraFills = ff.extra;
-      refreshLedger();
-    }catch(e){ console.warn('保存实盘回填失败', e); }
-  }, 450);
+  fillTimer = setTimeout(()=>{ doSaveFills(period).catch(e=> console.warn('保存实盘回填失败', e)); }, 450);
 }
-function setFill(t, tr, key, price, status){
-  const ref = tr[T.price], sh = tr[T.shares], side = tr[T.side], code = tr[T.code];
+function setFill(t, tr, key, price, status, shares){
+  const ref = tr[T.price], planSh = tr[T.shares], side = tr[T.side], code = tr[T.code];
   state.fills[t] = state.fills[t] || {};
-  if(status==='filled' && Math.abs(price-ref)<1e-9){
+  let fsh = planSh;
+  if(status==='unfilled') fsh = 0;
+  else if(shares!=null){ fsh = Math.floor(Number(shares)); if(!(fsh>0)) fsh = planSh; }
+  if(status==='filled' && Math.abs(price-ref)<1e-9 && fsh===planSh){
     delete state.fills[t][key];
   } else {
-    const shares = status==='unfilled' ? 0 : sh;
-    const fee = status==='unfilled' ? 0 : r2(price*shares*(side==='B'?state.cfg.fee_buy:state.cfg.fee_sell));
-    state.fills[t][key] = {key, code, side, price: r4(price), shares, status, fee, trade_time: t};
+    const fee = status==='unfilled' ? 0 : r2(price*fsh*(side==='B'?state.cfg.fee_buy:state.cfg.fee_sell));
+    state.fills[t][key] = {key, code, side, price: r4(price), shares: fsh, status, fee, trade_time: t};
   }
   if(!Object.keys(state.fills[t]).length) delete state.fills[t];
   saveFills(t);
@@ -710,7 +737,7 @@ function renderTradeLedger(){
   const L = state.ledger, manual = state.tradeMode==='manual';
   const tag = scopeTag(manual ? 'live' : 'paper');
   if(!manual){
-    el.innerHTML = `${tag} 模拟盘按调仓日开盘价撮合，成交价 = 参考价；切到「实盘回填」修改成交价或标记未成交后，写入实盘账本并逐日重算净值。`;
+    el.innerHTML = `${tag} 模拟盘按调仓日开盘价撮合，成交价 = 参考价；切到「实盘回填」修改成交价 / 成交股数 / 状态，或用「手工补录成交」「出入金 / 分红」记录实际流水后，写入实盘账本并逐日重算净值。`;
     return;
   }
   if(ledgerPending()){
@@ -722,7 +749,8 @@ function renderTradeLedger(){
     return;
   }
   const s = L.summary, fills = L.fills||[], un = fills.filter(f=>f.status==='unfilled').length;
-  el.innerHTML = `${tag} 实盘账本：起始 <b>${L.start_date}</b>${L.seeded_from?`（期初承接 ${L.seeded_from} 收盘持仓 ${wan(L.seed_value)} + 现金 ${wan(L.base_cash-L.seed_value)}）`:'（全现金起步）'} · 期初资金 <b>${wan(L.base_cash)}</b> · 最新总资产 <b>¥${num(s.finalNav,0)}</b> · 累计收益 <b style="color:${s.total>=0?'var(--up)':'var(--down)'}">${pct(s.total,1)}</b> · 持仓 ${L.positions.length} 只 · 回填 ${fills.length} 笔${un?`（未成交 ${un} 笔）`:''} · 未回填期次按计划价假设成交`;
+  const extra = (L.live_dates||[]).length ? ` · 实盘延伸至 ${L.summary.end}` : '';
+  el.innerHTML = `${tag} 实盘账本：起始 <b>${L.start_date}</b>${L.seeded_from?`（期初承接 ${L.seeded_from} 收盘持仓 ${wan(L.seed_value)} + 现金 ${wan(L.base_cash-L.seed_value)}）`:'（全现金起步）'} · 期初资金 <b>${wan(L.base_cash)}</b>${extra} · 最新总资产 <b>¥${num(s.finalNav,0)}</b> · 累计收益 <b style="color:${s.total>=0?'var(--up)':'var(--down)'}">${pct(s.total,1)}</b> · 持仓 ${L.positions.length} 只 · 回填 ${fills.length} 笔${un?`（未成交 ${un} 笔）`:''} · 未回填期次按计划价假设成交`;
 }
 function renderAccForm(){
   const sel = document.getElementById('accStart'); if(!sel) return;
@@ -773,62 +801,234 @@ function saveAccount(){
 }
 const btnAccSave = document.getElementById('btnAccSave');
 if(btnAccSave) btnAccSave.onclick = saveAccount;
+function manualFillsOf(t){ return state.extraFills[t] || []; }
+function renderManualFills(t){
+  const tb = document.getElementById('manualFillTable'); if(!tb) return;
+  const list = manualFillsOf(t);
+  if(!list.length){
+    tb.innerHTML = `<tbody><tr><td class="muted" style="padding:12px 14px">本期暂无手工补录成交</td></tr></tbody>`;
+  } else {
+    tb.innerHTML = `<thead><tr>
+      <th style="width:52px">方向</th><th>股票</th><th class="num" style="width:70px">股数</th>
+      <th class="num" style="width:72px">成交价</th><th class="num" style="width:86px">金额</th>
+      <th class="num" style="width:68px">费用</th><th>备注</th><th style="width:38px"></th>
+    </tr></thead><tbody>${list.map((f,i)=>`<tr>
+      <td>${f.side==='B'?'<span class="tag" style="background:var(--err-bg);color:var(--up)">买入</span>':'<span class="tag" style="background:var(--ok-bg);color:var(--down)">卖出</span>'}</td>
+      <td>${esc(nameOfCode(f.code))}<span class="faint small"> ${f.code}</span></td>
+      <td class="num">${Number(f.shares).toLocaleString('zh-CN')}</td>
+      <td class="num">${Number(f.price).toFixed(2)}</td>
+      <td class="num">${num(f.price*f.shares,0)}</td>
+      <td class="num muted">${f.fee!=null?num(f.fee,2):'—'}</td>
+      <td class="muted">${esc(f.note||'')}</td>
+      <td><button class="miniDel" data-i="${i}" title="删除">×</button></td></tr>`).join('')}</tbody>`;
+    tb.querySelectorAll('.miniDel').forEach(b=> b.onclick = ()=> delManualFill(Number(b.dataset.i)));
+  }
+  const form = document.getElementById('manualFillForm'); if(!form) return;
+  if(!form.dataset.init){
+    form.innerHTML = `
+      <select class="mf-side"><option value="B">买入</option><option value="S">卖出</option></select>
+      <input type="text" class="mf-code" placeholder="代码 6 位" maxlength="6" style="width:88px">
+      <input type="number" class="mf-price" step="0.01" min="0" placeholder="成交价">
+      <input type="number" class="mf-shares" step="100" min="1" placeholder="股数">
+      <input type="number" class="mf-fee" step="0.01" min="0" placeholder="费用(可空)">
+      <input type="text" class="mf-note" placeholder="备注(可空)" style="width:108px">
+      <button class="btn" id="btnAddManual">添加</button>
+      <span class="small" id="manualFillErr" style="color:var(--err)"></span>
+      <span class="small muted mf-hint" style="flex-basis:100%"></span>`;
+    form.dataset.init = '1';
+    form.querySelector('#btnAddManual').onclick = addManualFill;
+  }
+  const hint = form.querySelector('.mf-hint');
+  if(hint) hint.innerHTML = `记入当前期次 <b>${t}</b>：写入 trade_fill（plan_key 为空），当日收盘估值；费用留空按当前费率自动计算。`;
+}
+async function addManualFill(){
+  const t = state.tradePeriod;
+  const form = document.getElementById('manualFillForm'); if(!form) return;
+  const code = (form.querySelector('.mf-code').value||'').trim();
+  const side = form.querySelector('.mf-side').value;
+  const price = Number(form.querySelector('.mf-price').value);
+  const shares = Math.floor(Number(form.querySelector('.mf-shares').value));
+  const feeRaw = (form.querySelector('.mf-fee').value||'').trim();
+  const note = (form.querySelector('.mf-note').value||'').trim();
+  const err = document.getElementById('manualFillErr');
+  if(!/^\d{6}$/.test(code)){ err.textContent = '代码需为 6 位数字'; return; }
+  if(!(price>0)){ err.textContent = '成交价需大于 0'; return; }
+  if(!(shares>0)){ err.textContent = '股数需大于 0'; return; }
+  let fee = null;
+  if(feeRaw !== ''){ fee = Number(feeRaw); if(!(fee>=0) || !isFinite(fee)){ err.textContent = '费用需为不小于 0 的数字'; return; } }
+  state.extraFills[t] = state.extraFills[t] || [];
+  state.extraFills[t].push({code, side, price: r4(price), shares, status:'filled', fee, trade_time:t, note});
+  err.textContent = '';
+  try{
+    await doSaveFills(t);
+    renderTrade();
+  }catch(e){ err.textContent = '保存失败：'+e.message; }
+}
+async function delManualFill(idx){
+  const t = state.tradePeriod;
+  const arr = (state.extraFills[t]||[]).slice();
+  if(idx<0 || idx>=arr.length) return;
+  arr.splice(idx,1);
+  if(arr.length) state.extraFills[t] = arr; else delete state.extraFills[t];
+  try{ await doSaveFills(t); }catch(e){ console.warn('删除手工成交失败', e); }
+  renderTrade();
+}
+const CF_KIND = {deposit:'入金', withdraw:'出金', dividend:'分红', fee:'费用', adjust:'调整'};
+function renderCashflows(){
+  const form = document.getElementById('cashflowForm'), tb = document.getElementById('cashflowTable');
+  if(!form || !tb) return;
+  if(!form.dataset.init){
+    form.innerHTML = `
+      <input type="date" class="cf-date">
+      <select class="cf-kind"><option value="deposit">入金</option><option value="withdraw">出金</option>
+        <option value="dividend">分红</option><option value="fee">费用</option><option value="adjust">调整</option></select>
+      <input type="number" class="cf-amt" step="0.01" placeholder="金额(正入负出)">
+      <input type="text" class="cf-note" placeholder="备注(可空)">
+      <button class="btn" id="btnAddCf">添加</button>
+      <span class="small" id="cfErr" style="color:var(--err)"></span>
+      <span class="small muted" style="flex-basis:100%">入金/出金/调整按当日净值折份额（净值不变）；分红（正数）增加现金与净值；费用（负数）减少现金与净值。</span>`;
+    form.dataset.init = '1';
+    form.querySelector('.cf-date').value = todayStr();
+    form.querySelector('#btnAddCf').onclick = addCashflow;
+    form.querySelector('.cf-kind').onchange = e=>{
+      const amt = form.querySelector('.cf-amt'), v = Number(amt.value);
+      if((e.target.value==='withdraw' || e.target.value==='fee') && v>0) amt.value = -v;
+      if(e.target.value==='deposit' && v<0) amt.value = -v;
+    };
+  }
+  const list = state.cashFlows || [];
+  if(!list.length){
+    tb.innerHTML = `<tbody><tr><td class="muted" style="padding:12px 14px">暂无出入金 / 分红记录</td></tr></tbody>`;
+  } else {
+    tb.innerHTML = `<thead><tr><th style="width:94px">日期</th><th style="width:52px">类型</th>
+      <th class="num" style="width:100px">金额</th><th>备注</th><th style="width:38px"></th></tr></thead><tbody>${
+      list.slice().reverse().map(c=>`<tr>
+        <td class="muted">${c.date}</td><td>${CF_KIND[c.kind]||esc(c.kind)}</td>
+        <td class="num" style="color:${c.amount>=0?'var(--up)':'var(--down)'}">${c.amount>=0?'+':''}${num(c.amount,2)}</td>
+        <td class="muted">${esc(c.note||'')}</td>
+        <td><button class="miniDel" data-id="${c.id}" title="删除">×</button></td></tr>`).join('')}</tbody>`;
+    tb.querySelectorAll('.miniDel').forEach(b=> b.onclick = ()=> delCashflow(Number(b.dataset.id)));
+  }
+}
+async function addCashflow(){
+  const form = document.getElementById('cashflowForm'); if(!form) return;
+  const date = form.querySelector('.cf-date').value;
+  const kind = form.querySelector('.cf-kind').value;
+  let amt = Number(form.querySelector('.cf-amt').value);
+  const note = (form.querySelector('.cf-note').value||'').trim();
+  const err = document.getElementById('cfErr');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){ err.textContent = '请选择日期'; return; }
+  if(!isFinite(amt) || amt===0){ err.textContent = '金额不能为 0'; return; }
+  if((kind==='withdraw' || kind==='fee') && amt>0) amt = -amt;
+  if(kind==='deposit' && amt<0) amt = -amt;
+  try{
+    const d = await api('/api/cashflows', {method:'POST', body: JSON.stringify({date, amount: amt, kind, note})});
+    state.cashFlows = d.cash_flows || [];
+    form.querySelector('.cf-amt').value = ''; form.querySelector('.cf-note').value = '';
+    err.textContent = '';
+    await refreshLedger();
+    renderTrade();
+  }catch(e){ err.textContent = e.message; }
+}
+async function delCashflow(id){
+  try{
+    const d = await api('/api/cashflows/'+id, {method:'DELETE'});
+    state.cashFlows = d.cash_flows || [];
+    await refreshLedger();
+    renderTrade();
+  }catch(e){ console.warn('删除现金流失败', e); }
+}
 function renderTrade(){
   const t = state.tradePeriod;
-  const list = (curV().trades[t]||[]).slice();
+  const base = isBasePeriod(t);
+  const list = base ? (curV().trades[t]||[]).slice() : [];
   const paper = state.tradeMode==='paper';
   const fills = state.fills[t] || {};
   const k = kOf();
   document.getElementById('tradeScope').innerHTML = scopeTag(paper ? 'paper' : 'live');
+  const lt = document.getElementById('liveTools');
+  if(lt) lt.style.display = paper ? 'none' : '';
   const tb = document.getElementById('tradeTable');
-  if(!list.length){ tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">该期没有成交</td></tr></tbody>`; }
-  else {
-    tb.innerHTML = `<thead><tr>
-      <th style="width:52px">方向</th><th>股票</th><th class="num" style="width:70px">股数</th>
+  if(!list.length){
+    tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">${base ? '该期没有成交' : '该期无回测计划成交；请用下方「手工补录成交」记录真实成交'}</td></tr></tbody>`;
+  } else {
+    const head = paper
+      ? `<tr><th style="width:52px">方向</th><th>股票</th><th class="num" style="width:70px">股数</th>
       <th class="num" style="width:74px">参考价</th><th class="num" style="width:96px">成交价</th>
       <th class="num" style="width:86px">成交时间</th><th class="num" style="width:70px">偏差</th>
-      <th style="width:92px">原因</th><th style="width:74px">状态</th>
-    </tr></thead><tbody>${list.map((tr,i)=>{
+      <th style="width:92px">原因</th><th style="width:74px">状态</th></tr>`
+      : `<tr><th style="width:52px">方向</th><th>股票</th><th class="num" style="width:70px">计划股数</th>
+      <th class="num" style="width:74px">参考价</th><th class="num" style="width:86px">成交价</th>
+      <th class="num" style="width:84px">成交股数</th><th class="num" style="width:68px">偏差</th>
+      <th style="width:92px">原因</th><th style="width:90px">状态</th></tr>`;
+    tb.innerHTML = `<thead>${head}</thead><tbody>${list.map((tr,i)=>{
       const code=tr[T.code], side=tr[T.side], ref=tr[T.price], sh=tr[T.shares], reason=tr[T.reason];
       const key = fillKeyOf(tr, i);
       const f = paper ? null : fills[key];
       const status = f ? f.status : 'filled';
       const fill = f ? f.price : ref;
+      const fsh = f ? f.shares : sh;
       const unf = status==='unfilled';
       const slip = ref ? fill/ref-1 : 0;
-      const priceCell = paper
-        ? `<td class="num">${ref.toFixed(2)}</td>`
-        : `<td class="num"><input type="number" step="0.01" data-k="${key}" class="fillIn" value="${fill.toFixed(2)}" style="width:82px" ${unf?'disabled':''}></td>`;
-      const stCell = paper ? `<td><span class="tag mut">已成交</span></td>`
-        : `<td><select class="fillSt" data-k="${key}"><option value="filled" ${unf?'':'selected'}>已成交</option><option value="unfilled" ${unf?'selected':''}>未成交</option></select></td>`;
-      return `<tr data-ref="${ref}" class="${unf?'unfilled':''}">
-        <td>${side==='B'? '<span class="tag" style="background:var(--err-bg);color:var(--up)">买入</span>' : '<span class="tag" style="background:var(--ok-bg);color:var(--down)">卖出</span>'}</td>
-        <td>${esc(NAMES[tr[T.name]])}<span class="faint small"> ${code}</span></td>
+      const sideTag = side==='B'? '<span class="tag" style="background:var(--err-bg);color:var(--up)">买入</span>' : '<span class="tag" style="background:var(--ok-bg);color:var(--down)">卖出</span>';
+      const stockCell = `<td>${esc(NAMES[tr[T.name]])}<span class="faint small"> ${code}</span></td>`;
+      const slipCell = `<td class="num slip" style="color:${unf?'var(--faint)':(slip>0?'var(--up)':(slip<0?'var(--down)':'var(--faint)'))}">${unf? '—' : (slip*100).toFixed(2)+'%'}</td>`;
+      if(paper){
+        return `<tr data-ref="${ref}">
+          <td>${sideTag}</td>${stockCell}
+          <td class="num">${sh.toLocaleString('zh-CN')}</td>
+          <td class="num">${ref.toFixed(2)}</td>
+          <td class="num">${ref.toFixed(2)}</td>
+          <td class="num muted">${t}</td>
+          ${slipCell}
+          <td class="muted">${RSIDE[reason]||reason}</td>
+          <td><span class="tag mut">已成交</span></td>
+        </tr>`;
+      }
+      return `<tr data-ref="${ref}" data-sh="${sh}" class="${unf?'unfilled':''}">
+        <td>${sideTag}</td>${stockCell}
         <td class="num">${unf? '<span class="muted" style="text-decoration:line-through">'+sh.toLocaleString('zh-CN')+'</span>' : sh.toLocaleString('zh-CN')}</td>
         <td class="num">${ref.toFixed(2)}</td>
-        ${priceCell}
-        <td class="num muted">${t}</td>
-        <td class="num slip" style="color:${unf?'var(--faint)':(slip>0?'var(--up)':(slip<0?'var(--down)':'var(--faint)'))}">${unf? '—' : (slip*100).toFixed(2)+'%'}</td>
+        <td class="num"><input type="number" step="0.01" data-k="${key}" class="fillIn" value="${Number(fill).toFixed(2)}" style="width:80px" ${unf?'disabled':''}></td>
+        <td class="num"><input type="number" step="100" min="1" max="${sh}" data-k="${key}" class="fillSh" value="${fsh}" ${unf?'disabled':''}></td>
+        ${slipCell}
         <td class="muted">${RSIDE[reason]||reason}</td>
-        ${stCell}
+        <td><select class="fillSt" data-k="${key}">
+          <option value="filled" ${status==='filled'?'selected':''}>已成交</option>
+          <option value="partial" ${status==='partial'?'selected':''}>部分成交</option>
+          <option value="unfilled" ${status==='unfilled'?'selected':''}>未成交</option>
+        </select></td>
       </tr>`;
     }).join('')}</tbody>`;
   }
-  const st = tradeStats(list, paper, fills); st.n = list.length;
+  let st;
+  if(!paper && !base && (state.extraFills[t]||[]).length){
+    let buyAmt=0, sellAmt=0, fee=0;
+    state.extraFills[t].forEach(f=>{
+      const amt = f.price*f.shares;
+      if(f.side==='B') buyAmt += amt; else sellAmt += amt;
+      fee += (f.fee!=null ? f.fee : amt*(f.side==='B'?state.cfg.fee_buy:state.cfg.fee_sell));
+    });
+    st = {buyAmt, sellAmt, fee, slipAvg:null, unfilled:0, n: state.extraFills[t].length};
+  } else {
+    st = tradeStats(list, paper, fills); st.n = list.length;
+  }
   document.getElementById('tradeCards').innerHTML = tradeCardsHtml(st, paper);
   renderTradeLedger();
 
   const kNote = k!==1 ? ' 当前初始资金非 100 万：金额按比例缩放，股数仍为默认口径的原始成交记录。' : '';
   document.getElementById('tradeHint').innerHTML = (paper
-    ? '模拟盘按调仓日开盘价撮合：成交价 = 参考价，偏差恒为 0。切到「实盘回填」可编辑每一笔的成交价或标记未成交，写入实盘账本（trade_fill）并同步重算持仓、周期与收益曲线。'
-    : '实盘回填：修改成交价或标记未成交后自动写入服务端 trade_fill，偏差列与上方指标实时更新，实盘账本按成交价 / 股数 / 费用逐日重算；未回填的成交按计划价假设，切回「模拟盘」只看模拟撮合。') + kNote;
+    ? '模拟盘按调仓日开盘价撮合：成交价 = 参考价，偏差恒为 0。切到「实盘回填」可编辑每笔的成交价 / 成交股数 / 状态（已成交 / 部分成交 / 未成交），或用「手工补录成交」补录计划外成交、用「出入金 / 分红」记录资金流水，写入实盘账本后同步重算持仓、周期与收益曲线。'
+    : '实盘回填：修改成交价 / 成交股数 / 状态后自动写入服务端 trade_fill，偏差列与上方指标实时更新，实盘账本按成交价 / 股数 / 费用逐日重算；未回填的成交按计划价假设，切回「模拟盘」只看模拟撮合。回测期之后的期次只含手工补录成交，实盘账本按每日收盘估值延伸。') + kNote;
 
-  document.querySelectorAll('.fillIn').forEach(inp=> inp.addEventListener('input', ()=>{
+  document.querySelectorAll('#tradeTable .fillIn').forEach(inp=> inp.addEventListener('input', ()=>{
     const v = Number(inp.value);
     if(!(v>0)) return;
     const key = inp.dataset.k, i = list.findIndex((tr,j)=> fillKeyOf(tr,j)===key);
     if(i<0) return;
-    setFill(t, list[i], key, v, 'filled');
+    const cur = (state.fills[t]||{})[key];
+    const stv = cur ? cur.status : 'filled';
+    setFill(t, list[i], key, v, stv, cur ? cur.shares : undefined);
     const tr = inp.closest('tr'), ref = Number(tr.dataset.ref);
     const slip = v/ref-1, cell = tr.querySelector('.slip');
     cell.textContent = (slip*100).toFixed(2)+'%';
@@ -836,14 +1036,33 @@ function renderTrade(){
     const s2 = tradeStats(list, paper, state.fills[t]); s2.n = list.length;
     document.getElementById('tradeCards').innerHTML = tradeCardsHtml(s2, paper);
   }));
-  document.querySelectorAll('.fillSt').forEach(sel=> sel.addEventListener('change', ()=>{
+  document.querySelectorAll('#tradeTable .fillSh').forEach(inp=> inp.addEventListener('change', ()=>{
+    const key = inp.dataset.k, i = list.findIndex((tr,j)=> fillKeyOf(tr,j)===key);
+    if(i<0) return;
+    const tr = list[i], planSh = tr[T.shares];
+    let sh = Math.floor(Number(inp.value));
+    if(!(sh>0)) sh = planSh;
+    sh = Math.min(planSh, sh);
+    const cur = (state.fills[t]||{})[key];
+    const price = cur ? cur.price : tr[T.price];
+    const status = sh >= planSh ? 'filled' : 'partial';
+    setFill(t, tr, key, price, status, sh);
+    renderTrade();
+  }));
+  document.querySelectorAll('#tradeTable .fillSt').forEach(sel=> sel.addEventListener('change', ()=>{
     const key = sel.dataset.k, i = list.findIndex((tr,j)=> fillKeyOf(tr,j)===key);
     if(i<0) return;
     const tr = list[i], cur = (state.fills[t]||{})[key];
     const price = cur ? cur.price : tr[T.price];
-    setFill(t, tr, key, price, sel.value);
+    const status = sel.value;
+    let sh;
+    if(status==='partial') sh = (cur && cur.shares && cur.shares < tr[T.shares]) ? cur.shares : tr[T.shares];
+    else if(status==='filled') sh = tr[T.shares];
+    setFill(t, tr, key, price, status, sh);
     renderTrade();
   }));
+  renderManualFills(t);
+  renderCashflows();
 }
 document.getElementById('tradePeriod').addEventListener('change', e=>{ state.tradePeriod=e.target.value; renderTrade(); });
 document.querySelectorAll('#tradeMode button').forEach(b=> b.onclick = ()=>{
@@ -1021,13 +1240,14 @@ function livePeriodRows(){
   return rows;
 }
 function miniChartHtml(){
-  const dates = D.nav_dates, n = dates.length, L = state.ledger;
+  const L = state.ledger;
+  const dates = liveDatesX(), n = dates.length;
   const A = adjFor(state.cfg);
   const baseRaw = D.variants[String(D.meta.default_N)].nav.raw;
   const series = [
-    {k:'回测基准', tag:'bt', v: baseRaw.map(v=> v/baseRaw[0]), c:'#1c1c1a', w:1.4, dash:'6 3'},
-    {k:'模拟盘', tag:'paper', v: A.raw.map(v=> v/A.raw[0]), c:'#c8372d', w:2, dash:''},
-    {k:'实盘账本', tag:'live', v: (L&&L.exists)? L.nav_aligned : new Array(n).fill(null), c:'#1f8a5b', w:2, dash:''},
+    {k:'回测基准', tag:'bt', v: padTo(baseRaw.map(v=> v/baseRaw[0]), n), c:'#1c1c1a', w:1.4, dash:'6 3'},
+    {k:'模拟盘', tag:'paper', v: padTo(A.raw.map(v=> v/A.raw[0]), n), c:'#c8372d', w:2, dash:''},
+    {k:'实盘账本', tag:'live', v: (L&&L.exists)? padTo(L.nav_aligned||[], n) : new Array(n).fill(null), c:'#1f8a5b', w:2, dash:''},
   ];
   document.getElementById('perLegend').innerHTML = series.map(s=>`<span><i class="${s.dash?'dash':''}" style="border-color:${s.c}"></i>${s.k}${s.tag?' '+scopeTag(s.tag):''}</span>`).join('');
   const W=1040, Hh=170, pl=46, pr=16, pt=12, pb=22;
@@ -1063,6 +1283,12 @@ function renderPeriod(){
     return;
   }
   const rows = live ? livePeriodRows() : periodRows();
+  if(live && !rows.length){
+    sel.textContent = `实盘口径 · 账本起始 ${L.start_date}，尚无完整季度周期（首个周期需等下一调仓日之后）`;
+    tb.innerHTML = `<tbody><tr><td class="muted" style="padding:18px">暂无完整季度周期记录，当前净值与持仓见「交易 / 收益」页</td></tr></tbody>`;
+    pager.innerHTML = '';
+    return;
+  }
   const total = rows.length;
   const per = Math.max(1, Math.min(Math.max(1, total), Math.floor(state.perPage) || 15));
   state.perPage = per;
@@ -1266,28 +1492,32 @@ function renderRet(){
   const ys = Object.keys(yearObj).sort();
   const yb = {hs300: yearlyOf(D.bench.hs300), zzhl: yearlyOf(D.bench.zzhl), zzqz: yearlyOf(D.bench.zzqz)};
   const col = v=> v>=0? 'var(--up)':'var(--down)';
+  const ybCell = v=> v==null ? '—' : pct(v,1);
+  const ybCol = v=> col(v||0);
   const yColName = scope==='bt' ? '回测基准' : (scope==='paper' ? '模拟盘' : '实盘账本');
   document.getElementById('yearTable').innerHTML = `<thead><tr><th style="width:80px">年度</th><th class="num">${yColName}</th><th class="num">沪深300</th><th class="num">中证红利</th><th class="num">中证全指</th></tr></thead><tbody>${
     ys.map(y=>`<tr><td>${y}${scope!=='live' && y===ys[0]?'<span class="pill">10/15起</span>':''}</td>
         <td class="num" style="color:${col(yearObj[y])};font-weight:600">${pct(yearObj[y],1)}</td>
-        <td class="num" style="color:${col(yb.hs300[y]||0)}">${pct(yb.hs300[y]||0,1)}</td>
-        <td class="num" style="color:${col(yb.zzhl[y]||0)}">${pct(yb.zzhl[y]||0,1)}</td>
-        <td class="num" style="color:${col(yb.zzqz[y]||0)}">${pct(yb.zzqz[y]||0,1)}</td></tr>`).join('')
+        <td class="num" style="color:${ybCol(yb.hs300[y])}">${ybCell(yb.hs300[y])}</td>
+        <td class="num" style="color:${ybCol(yb.zzhl[y])}">${ybCell(yb.zzhl[y])}</td>
+        <td class="num" style="color:${ybCol(yb.zzqz[y])}">${ybCell(yb.zzqz[y])}</td></tr>`).join('')
   }</tbody>`;
 
-  const dates = D.nav_dates, n = dates.length;
+  const baseN = D.nav_dates.length;
+  const dates = liveDatesX(), n = dates.length;
   const baseRaw = D.variants[String(D.meta.default_N)].nav.raw;
-  const baseNav = baseRaw.map(v=> v/baseRaw[0]);
-  const strategy = A.raw.map(v=> v/A.raw[0]);
-  const liveNav = hasLive ? L.nav_aligned.slice() : new Array(n).fill(null);
-  const poolAligned = []; { let j=0; const pe=D.pool_eq; for(let i=0;i<n;i++){ while(j+1<pe.length && pe[j+1][0]<=dates[i]) j++; poolAligned.push(pe[j][0]<=dates[i]? pe[j][1] : 1); } }
+  const baseNav = padTo(baseRaw.map(v=> v/baseRaw[0]), n);
+  const strategy = padTo(A.raw.map(v=> v/A.raw[0]), n);
+  const liveNav = hasLive ? padTo(L.nav_aligned.slice(), n) : new Array(n).fill(null);
+  const poolAlignedBase = []; { let j=0; const pe=D.pool_eq; for(let i=0;i<baseN;i++){ while(j+1<pe.length && pe[j+1][0]<=D.nav_dates[i]) j++; poolAlignedBase.push(pe[j][0]<=D.nav_dates[i]? pe[j][1] : 1); } }
+  const poolAligned = padTo(poolAlignedBase, n);
   const series = [
     {k:'回测基准', tag:'bt', v:baseNav, c:'#1c1c1a', w:1.5, dash:'6 3', main:true, cash:baseRaw[0]},
     {k:'模拟盘', tag:'paper', v:strategy, c:'#c8372d', w:2, dash:'', main:true, cash:A.raw[0]},
     {k:'实盘账本', tag:'live', v:liveNav, c:'#1f8a5b', w:2, dash:'', main:true, cash:hasLive?L.base_cash:null},
-    {k:'沪深300', v:D.bench.hs300, c:'#a3a099', w:1.2, dash:''},
-    {k:'中证红利', v:D.bench.zzhl, c:'#c79a2e', w:1.2, dash:''},
-    {k:'中证全指', v:D.bench.zzqz, c:'#8a78bd', w:1.1, dash:''},
+    {k:'沪深300', v:padTo(D.bench.hs300, n), c:'#a3a099', w:1.2, dash:''},
+    {k:'中证红利', v:padTo(D.bench.zzhl, n), c:'#c79a2e', w:1.2, dash:''},
+    {k:'中证全指', v:padTo(D.bench.zzqz, n), c:'#8a78bd', w:1.1, dash:''},
     {k:'红利池等权（月末）', v:poolAligned, c:'#2f8f8a', w:1.1, dash:'5 3'},
   ];
   document.getElementById('legend').innerHTML = series.map(s=>`<span><i class="${s.dash?'dash':''}" style="border-color:${s.c}"></i>${s.k}${s.tag?' '+scopeTag(s.tag):''}</span>`).join('');
@@ -1325,7 +1555,9 @@ function renderRet(){
     cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.style.display='block';
     tip.style.display='block';
     tip.style.left = (px / W * 100) + '%';
-    tip.style.top = (Y(strategy[i]) / Hh * 100) + '%';
+    const yi = Math.min(i, strategy.length - 1);
+    const yv = strategy[yi]!=null ? strategy[yi] : 1;
+    tip.style.top = (Y(yv) / Hh * 100) + '%';
     tip.innerHTML = `<b>${dates[i]}</b><br>` + series.map(s=>{
       const v = s.v[i];
       const extra = (s.cash!=null && v!=null) ? ` <span style="opacity:.7">¥${num(v*s.cash,0)}</span>` : '';
@@ -1493,7 +1725,7 @@ function renderNextView(d){
       <th style="width:36px">#</th><th>股票</th><th>行业</th>
       <th class="num">PE</th><th class="num">PEG</th><th class="num">股息率</th>
       <th class="num">扣非ROE</th><th class="num">营收增</th><th class="num">扣非增速</th>
-      <th class="num">得分</th><th style="width:70px">结果</th>
+      <th class="num">流通市值</th><th class="num">得分</th><th style="width:70px">结果</th>
     </tr></thead><tbody>${picks.map(x=>`<tr>
       <td class="muted">${x.rank}</td>
       <td>${esc(x.name)}<span class="faint small"> ${x.code}</span></td>
@@ -1504,6 +1736,7 @@ function renderNextView(d){
       <td class="num">${x.roe!=null?Number(x.roe).toFixed(1)+'%':'—'}</td>
       <td class="num">${x.ystz!=null?Number(x.ystz).toFixed(1)+'%':'—'}</td>
       <td class="num">${x.g!=null?Number(x.g).toFixed(1)+'%':'—'}</td>
+      <td class="num">${x.mcap!=null?Number(x.mcap).toFixed(0)+' 亿':'—'}</td>
       <td class="num">${x.score!=null?Number(x.score).toFixed(2):'—'}</td>
       <td>${x.in_chosen?'<span class="tag ok">入选</span>':'<span class="tag mut">未入</span>'}</td></tr>`).join('')}</tbody>`
     : emptyTb('本期没有通过硬条件的股票');
@@ -1558,8 +1791,9 @@ document.querySelectorAll('nav.tabs button').forEach(b=> b.onclick = ()=> switch
 
 /* ---------- 初始化 ---------- */
 try{
-  const [cR, vR, fR, aR, lR] = await Promise.all([
+  const [cR, vR, fR, aR, lR, cfR] = await Promise.all([
     api('/api/config'), api('/api/versions'), api('/api/fills'), api('/api/account'), api('/api/ledger'),
+    api('/api/cashflows').catch(()=>({cash_flows:[]})),
   ]);
   const c = cR.config;
   if(c && c.init_cash>0 && c.fee_buy>=0 && c.fee_sell>=0 && VARIANTS.includes(c.top_n)){
@@ -1578,6 +1812,7 @@ try{
   if(aR.account) state.account = aR.account;
   if(aR.next_trade_date) state.nextTradeDate = aR.next_trade_date;
   if(lR && typeof lR.exists==='boolean') state.ledger = lR;
+  if(cfR && cfR.cash_flows) state.cashFlows = cfR.cash_flows;
 }catch(e){ console.warn('服务端同步失败，使用本地数据', e); }
 document.querySelectorAll('#tradeMode button').forEach(x=> x.classList.toggle('on', x.dataset.mode===state.tradeMode));
 renderMeta();
@@ -1601,5 +1836,5 @@ renderHold();
 });
 document.getElementById('btnCfgReset').addEventListener('click', resetCfg);
 switchTab('cfg');
-window.__WB__ = {D, state, switchTab, renderNext, renderNextView, api, onCfgInput, saveVersion, saveFills, setFill, refreshLedger, fillsFromList, renderPeriod, renderTrade, renderTradeLedger, renderAccForm, saveAccount, renderPick, renderHold, renderHoldLive, renderRet, renderMeta, livePeriodRows, miniChartHtml, scopeTag};
+window.__WB__ = {D, state, switchTab, renderNext, renderNextView, api, onCfgInput, saveVersion, saveFills, doSaveFills, setFill, refreshLedger, fillsFromList, renderPeriod, renderTrade, renderTradeLedger, renderAccForm, saveAccount, renderPick, renderHold, renderHoldLive, renderRet, renderMeta, livePeriodRows, miniChartHtml, scopeTag, renderCashflows, renderManualFills, addManualFill, delManualFill, addCashflow, delCashflow, evalRec, simulate, livePeriodExtra, liveDatesX};
 })();
